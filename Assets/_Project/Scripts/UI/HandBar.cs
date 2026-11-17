@@ -32,6 +32,9 @@ namespace WordWars
 
         private static readonly Color InkColor = HexUtil.ToColor("#26231F");       // 浓墨
         private static readonly Color ShovelColor = HexUtil.ToColor("#6B4F35");    // 铲：褐
+        /// <summary>道具卡（铲/盆）字面褐——手持虚影同步用这一个色（GameManager.BeginCardCarry）。
+        /// 用户 2026-11-16：虚影与手牌卡同色，别让人误读成一座塔。</summary>
+        public static Color ToolInk => ShovelColor;
         private static readonly Color BlueInk = HexUtil.ToColor("#2B4C7E");
         private static readonly Color Vermilion = HexUtil.ToColor("#B83A2E");
         private static readonly Color CardEdge = new Color(0.15f, 0.13f, 0.11f, 0.26f); // 卡面常态细边
@@ -238,6 +241,43 @@ namespace WordWars
         {
             if (sellBg == null) return;
             sellBg.transform.localScale = on ? sellBaseScale * 1.3f : sellBaseScale;
+        }
+
+        /// <summary>
+        /// 指针世界坐标压在第几张手牌上（-1 = 不在任何手牌上）。用户 2026-11-16：
+        /// D 键「卖指针下的手牌」用——手牌条与格子层在 2D 物理里叠在一起，物理命中不可靠，
+        /// 故直接读卡面 AABB（空卡位照样返回索引，有没有牌由调用方按 hand.Cards.Count 判）。
+        /// </summary>
+        public int CardIndexAt(Vector3 worldPos)
+        {
+            if (cardBgs == null) return -1;
+            for (int i = 0; i < cardBgs.Length; i++)
+            {
+                var bg = cardBgs[i];
+                if (bg == null) continue;
+                var b = bg.bounds;
+                if (worldPos.x < b.min.x - 0.04f || worldPos.x > b.max.x + 0.04f) continue;
+                if (worldPos.y < b.min.y - 0.04f || worldPos.y > b.max.y + 0.04f) continue;
+                return i;
+            }
+            return -1;
+        }
+
+        /// <summary>
+        /// 指针是否压在「抽 / 卖 / 下一波 / 万能铲」任一功能钮上（用户 2026-11-16：D 键售卖用）。
+        /// 按钮区是 UI —— 指针在上时 D 什么都不卖（点也点不到它背后的格子，口径一致）。
+        /// </summary>
+        public bool IsOverButton(Vector3 worldPos)
+        {
+            return OverRenderer(drawBg, worldPos) || OverRenderer(sellBg, worldPos)
+                || OverRenderer(nextBg, worldPos) || OverRenderer(shovelBg, worldPos);
+        }
+
+        private static bool OverRenderer(SpriteRenderer r, Vector3 p)
+        {
+            if (r == null || !r.gameObject.activeInHierarchy) return false;
+            var b = r.bounds;
+            return p.x >= b.min.x && p.x <= b.max.x && p.y >= b.min.y && p.y <= b.max.y;
         }
 
         // ============ 构件 ============

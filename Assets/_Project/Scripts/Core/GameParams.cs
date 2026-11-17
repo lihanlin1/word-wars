@@ -2,6 +2,14 @@ using UnityEngine;
 
 namespace WordWars
 {
+    /// <summary>弹道衬底样式（GameParams 下拉，美术可现场 A/B，不用改代码）。</summary>
+    public enum ProjectileBacking
+    {
+        None = 0,   // 不垫任何东西：墨箭压深色墨路最糊
+        Trail = 1,  // 头重尾轻的纸色笔锋（默认；纸面上隐形，墨路上是一道淡烟）
+        Halo = 2,   // 圆形软光斑（旧方案：一眼像「发光药丸」，已降级为备选）
+    }
+
     /// <summary>
     /// 全局玩法参数（v3.0，跨关卡共享）：一口价抽卡（价格=池总价值，动态）/ 经济 / 开垦 / 升阶上限与通道。
     /// Inspector 直改，Play 即生效；关卡差异值（起始墨、池子）在 LevelConfig。
@@ -63,10 +71,19 @@ namespace WordWars
         public double inkGrowth = 2.0;
 
         [Header("弹道视觉（ADR-025 后白图=真实 1×1 单位）")]
-        [Tooltip("弹道箭长（世界单位）。0.16 = 修复前（白图 8% 时代）1.98×0.6 的实显示尺寸")]
-        public float arrowLength = 0.16f;
-        [Tooltip("弹道箭宽（世界单位）")]
+        [Tooltip("箭图长轴（世界单位 = 飞行方向）。0.60 ≈ 屏幕 60px@1080p；0.50 时冰块偏细，一并放大")]
+        public float arrowLength = 0.60f;
+        [Tooltip("无箭图的字（水/冰/法/炮/烬/镜/雷/矛…）走白图条兜底，长度单独定——别跟着箭图一起放大")]
+        public float arrowFallbackLength = 0.16f;
+        [Tooltip("白图条宽度（世界单位）——**只对无箭图的字生效**；箭图长宽比由贴图决定")]
         public float arrowWidth = 0.05f;
+        [Range(0f, 1f)]
+        [Tooltip("衬底透明度（0 = 关闭）。让墨箭飞过深色墨路时不糊成一片；纸面上与底色同色，几乎不可见")]
+        public float arrowGlowAlpha = 0.45f;
+        [Tooltip("衬底样式：None 不垫 / Trail 纸色笔锋拖尾（默认）/ Halo 圆形软光斑（旧）")]
+        public ProjectileBacking arrowBacking = ProjectileBacking.Trail;
+        [Tooltip("序列帧弹道播放帧率（冰等有动画的弹道；单张弹道不受影响）")]
+        public float projectileFps = 12f;
 
         [Header("飘字")]
         [Tooltip("交互反馈文案字号（不能合成/升阶/开垦完成等；战斗数值飘字走代码固定小号 10）")]

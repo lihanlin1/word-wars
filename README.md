@@ -24,6 +24,7 @@
 - **Headless 模拟器**：`HeadlessSimulator` 用纯逻辑跑单关 100 局，输出胜率 CSV，用于调波次与数值。
 - **Editor 工具**：`ProjectSetup` 场景 / 配置自愈；`WebGLBuilder` 一键导出 GitHub Pages 包。
 - **AI 工作流**：使用 OpenCode / DeepSeek Harness 接入 GLM 模型，按需求文档 / ADR / 任务单生成并 Review 多文件代码，运行 Unity 验证后修正。
+- **美术管线**：AI 出图 → `design/tools/prep_sprite.py` 清洗（白底抠墨 / 转正 / 裁边 / 写导入设置）→ 运行时 `Resources` 加载 → Editor 真实尺寸渲染验收。方案与排期见 [`ART_GUIDE.md`](ART_GUIDE.md)，提示词库见 [`ART_PROMPTS.md`](ART_PROMPTS.md)。
 
 ## 运行
 
@@ -35,10 +36,12 @@
 
 | 操作 | 说明 |
 |---|---|
-| 点手牌 → 点空地 | 放置塔 |
+| 点手牌 → 点空地 | 放置塔（点卡后塔字跟手，再点卡片/空白/右键 = 取消） |
+| `1` ~ `5` | 选第 1-5 张手牌（再按一次取消），等价点卡 |
+| 拖手牌 → 松在「卖」钮 | 卖出这张卡（与点「卖」同价） |
 | 点塔 → 点目标 | 拿起后移动 / 同字同级合并 |
-| `D` | 抽卡（一口价补满） |
-| `Space` | 下一波 |
+| `Space` | 抽卡（一口价补满） |
+| `D` | 卖指针下的塔或手牌（都没有 = 无效） |
 | `R` | 回滚本关 |
 | `N` | 推进下一关 |
 | `P` | 暂停 |
@@ -55,11 +58,12 @@ Assets/_Project/
     Levels/      关卡 / 章节配置
     UI/          手牌条、卡牌、HUD、构筑面板
     Utils/       ViewPool 等
-    Editor/      ProjectSetup、HeadlessSimulator、WebGLBuilder
+    Editor/      ProjectSetup、HeadlessSimulator、WebGLBuilder、ProjectileArtPreview
+  Resources/Art/ 运行时加载的美术（弹道箭图等）
   ScriptableObjects/  关卡 / 章节 / 塔池 / 敌人表 / 参数
   Scenes/        MainMenu、LevelSelect、Game
 docs/            WebGL 构建（GitHub Pages）
-media/           README 截图
+media/           README 截图 + 美术验收图（art-preview/）
 ```
 
 ## WebGL / GitHub Pages
@@ -69,6 +73,6 @@ media/           README 截图
 
 ## 说明
 
-- 项目仍在开发中；当前版本以玩法验证和工程结构为主，美术为程序化色块 / 文字。
+- 项目仍在开发中；当前版本以玩法验证和工程结构为主，美术为程序化色块 / 文字，正在按 [`ART_GUIDE.md`](ART_GUIDE.md) 的排期逐类替换为水墨素材（弹道箭图已接入）。
 - 截图来自实机演示视频；完整演示见简历中的视频链接。
 - 代码仅用于作品展示与求职交流，未经许可请勿商用。

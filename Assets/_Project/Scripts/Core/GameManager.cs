@@ -114,12 +114,26 @@ namespace WordWars
         // —— F1（docs/14，ADR-062）手牌拖拽放塔（触屏单指 = 鼠标；桌面鼠标同管线）——
         private int pressedCardIndex = -1;   // 按下的手牌索引（-1 = 无；点选/拖拽共用起点）
         private Vector2 pressedScreenPos;    // 按下时的屏幕坐标（阈值判定）
-        private bool handDragging;           // 已进入拖拽态
-        private int draggingCardIndex = -1;  // 拖拽中的手牌索引
+        private bool handDragging;           // 按住拖拽中（鼠标键未松）
+        // 用户 2026-11-16「点卡 = 拿起」：选中即**手持**，塔虚影 + 射程圈持续跟手（不必按住鼠标）；
+        // 按住拖拽 = 同一手持态，区别只在松手时尝试落格/落卖钮。取消 = 再点同卡 / 点空白 / 右键。
+        private bool cardCarry;              // 手持态（虚影跟手中）
+        private int draggingCardIndex = -1;  // 拖拽/手持中的手牌索引
         private TowerView dragGhost;         // 拖拽塔虚影（跟手，上偏移）
         private float dragRange = 3f;        // 拖拽卡的射程（射程圈半径）
+        private bool dragGhostTool;          // 手持的是道具卡（铲/盆）：只跟字，不画射程圈
         private const float HandDragThresholdPx = 12f; // 起拖阈值（屏幕像素）
         private const float DragGhostLiftY = 0.25f;    // 虚影上偏移（格；用户 2026-10-25 从 0.5 收到 0.25）
+
+        // 数字键 1-5 = 点选/取消手牌第 1-5 张（用户 2026-11-16 任务表 1）：主键盘 + 小键盘双通道
+        private static readonly KeyCode[] HandHotkeys =
+        {
+            KeyCode.Alpha1, KeyCode.Alpha2, KeyCode.Alpha3, KeyCode.Alpha4, KeyCode.Alpha5
+        };
+        private static readonly KeyCode[] HandHotkeysKeypad =
+        {
+            KeyCode.Keypad1, KeyCode.Keypad2, KeyCode.Keypad3, KeyCode.Keypad4, KeyCode.Keypad5
+        };
 
         // —— F2（docs/14，ADR-063）拿起塔拖到卖出区 = 卖 ——
         private bool towerDragging;           // 拿起塔后进入拖拽（超阈值）
@@ -418,7 +432,7 @@ namespace WordWars
             if (hud != null && hud.hintText != null)
             {
                 hud.hintText.text =
-                    "点手牌→点空地放塔 · 点塔拿起→点目标(移动/合并) · 抽=一口价补满 · 铲点荒地开垦 · 盆点灰格除灰(塔防格复绿) · 空格下一波 D抽 R重玩 N推进";
+                    "点手牌→点空地放塔 · 点塔拿起→点目标(移动/合并) · 抽=一口价补满 · 铲点荒地开垦 · 盆点灰格除灰(塔防格复绿) · 空格抽牌 D卖指针下的塔/手牌 R重玩 N推进";
                 hud.hintText.gameObject.SetActive(false);
             }
 
@@ -2011,7 +2025,11 @@ namespace WordWars
                           || (clearPanel != null && clearPanel.IsOpen)
                           || (diaryPanel != null && diaryPanel.IsOpen)
                           || (talentPanel != null && talentPanel.IsOpen);
-            if (panelOpen) return;
+            if (panelOpen)
+            {
+                ReleaseCardCarry(); // 用户 2026-11-16：面板盖住战场时收手持虚影（选中态留着，关面板后自动复原）
+                return;
+            }
             UpdateTalentButtons();
 
             // 暂停闸（用户 2026-10-12 点题）：paused 只冻结战斗推进与视觉轮询（Tick/波次/tint/
@@ -2074,8 +2092,9 @@ namespace WordWars
             }
 
             // F1（docs/14，ADR-062）手牌拖拽轮询：起点在 HandCard.OnMouseDown（OnHandCardPressed），
-            // 此处按屏幕像素阈值分辨「点选 / 拖拽」。功能按钮（index<0）已在 OnMouseDown 即时点选，
+            // 此处按屏幕像素阈值分辨「点选 / 起拖」。功能按钮（index<0）已在 OnMouseDown 即时点选，
             // 不经过本分支。paused 时不轮询（暂停遮罩已挡掉手牌交互）。
+            // 用户 2026-11-16（任务表 2）：阈值内松手 = 点选 → 选中即手持，虚影从此跟手（见 SyncCardCarry）。
             if (pressedCardIndex >= 0 && !paused)
             {
                 if (!handDragging)
@@ -2083,19 +2102,27 @@ namespace WordWars
                     if (Input.GetMouseButton(0) &&
                         ((Vector2)Input.mousePosition - pressedScreenPos).magnitude > HandDragThresholdPx)
                     {
-                        StartHandCardDrag(pressedCardIndex); // 可拖 → handDragging=true；不可拖 → 保持 false（松手按点选兜底）
+                        BeginCardCarry(pressedCardIndex); // 起拖 = 进手持（拿不起来 → 仍按点选兜底）
+                        handDragging = cardCarry;
                     }
                     else if (Input.GetMouseButtonUp(0))
                     {
                         int idx = pressedCardIndex;
                         pressedCardIndex = -1;
-                        OnHandCardClicked(idx); // 阈值内松手 = 点选（旧路径）
+                        OnHandCardClicked(idx); // 阈值内松手 = 点选 toggle（选中/取消 → 手持随动）
+                    }
+                    else if (!Input.GetMouseButton(0))
+                    {
+                        pressedCardIndex = -1; // 丢事件兜底（窗口外松手/失焦）：这次按下作废，防下次松手误触
                     }
                 }
-                else
+                else if (Input.GetMouseButtonUp(0))
                 {
-                    if (Input.GetMouseButton(0)) UpdateHandCardDrag();
-                    else EndHandCardDrag(); // 松手
+                    EndHandCardDrag(); // 松手：卖钮 → 卖；格 → 放/合；空白/手牌区 → 回弹清选
+                }
+                else if (!Input.GetMouseButton(0))
+                {
+                    CancelHandCardDrag(); // 丢事件兜底：不落格不卖，卡留在手上
                 }
             }
 
@@ -2118,11 +2145,17 @@ namespace WordWars
             if (!paused && Input.GetMouseButtonDown(0))
                 HandleBlankClick();
 
-            // 空格 = 下一波提前召唤；D = 抽卡；R = 回滚本关开始（ADR-018）；
-            // N = 推进下一关（章内带塔 / 章界与末关清场回 L1）——胜不胜利同语义（2026-10-05 定案）。
-            // 键盘 = 桌面调试通道（0.2 起正式操作走结果大按钮，语义同 AdvanceLevel/RetryLevel）
-            if (Input.GetKeyDown(KeyCode.Space)) EarlySummonNextWave();
-            if (Input.GetKeyDown(KeyCode.D)) TryDraw();
+            // 用户 2026-11-16（第三轮键位，推翻旧「空格下一波 / D 抽卡」）：
+            // **空格 = 抽牌**（一口价补满，同抽按钮）；**D = 卖指针下的塔或手牌**（都没有 = 无效）。
+            // 两者都只在未暂停时接（空格是玩家手边最顺的键，暂停中误触抽牌 = 直接烧墨）。
+            // 「下一波」不再占键盘位——右下大按钮照旧（触屏/鼠标都点得到）。
+            // R = 回滚本关开始（ADR-018）；N = 推进下一关（章内带塔 / 章界与末关清场回 L1）
+            // ——胜不胜利同语义（2026-10-05 定案），键盘 = 桌面调试通道。
+            if (!paused)
+            {
+                if (Input.GetKeyDown(KeyCode.Space)) TryDraw();
+                if (Input.GetKeyDown(KeyCode.D)) SellUnderPointer();
+            }
             if (Input.GetKeyDown(KeyCode.R)) RetryLevel();
             if (Input.GetKeyDown(KeyCode.N)) AdvanceLevel();
             if (Input.GetKeyDown(KeyCode.Q)) ToggleFace(); // F2.5（ch5 双面）：换面（与按钮同入口；非双面章空转）
@@ -2172,6 +2205,9 @@ namespace WordWars
             // 移动端正式操作走右上角暂停钮（触屏单指同管线）。
             if (Input.GetKeyDown(KeyCode.P)) TogglePause();
 
+            // 用户 2026-11-16（任务表 1）：数字键 1-5 = 点选/取消手牌第 1-5 张（再按一次取消）
+            HandleHandCardHotkeys();
+
             // 手感优化（用户 2026-10-09）：右键 = 取消——拿起塔放回原格（复用 CancelPickup，
             // 与点虚影原格同路径）/ 选中手牌清选。桌面调试通道（移动端正式操作走触屏无右键；
             // 不影响任何已有交互——再点同卡 toggle、点虚影原格放回均保留）。
@@ -2184,6 +2220,10 @@ namespace WordWars
                     RecomputeHighlights();
                 }
             }
+
+            // 用户 2026-11-16（任务表 2）：手持态与选中态逐帧同步——本帧所有改选中态的路径
+            //（放置/合并/卖出/抽卡/点空白/右键/快捷键）走完后收口：选中 → 虚影跟手，清选 → 收回。
+            SyncCardCarry();
 
             hudTimer -= Time.deltaTime;
             if (hudTimer <= 0f)
@@ -2940,9 +2980,10 @@ namespace WordWars
             selectedCardIndex = selectedCardIndex == index ? -1 : index;
             RecomputeHighlights();
             RefreshHud();
+            SyncCardCarry(); // 用户 2026-11-16：选中 = 拿起（虚影跟手）；再点 = 取消（虚影收回）
         }
 
-        // ============ F1（docs/14，ADR-062）手牌拖拽放塔 ============
+        // ============ F1（docs/14，ADR-062）手牌手持 / 拖拽放塔 ============
 
         /// <summary>字卡按下（HandCard.OnMouseDown 上报）：记起点；点选/拖拽由 Update 轮询分辨。</summary>
         public void OnHandCardPressed(int index)
@@ -2953,79 +2994,209 @@ namespace WordWars
         }
 
         /// <summary>
-        /// F1.1 起拖：超过阈值进入拖拽态（selectedCardIndex 置为拖拽卡、不立刻消费）；
-        /// 塔虚影 + 射程圈跟手。道具卡（铲/盆）不拖、塔源在手不拖——返回 false（仍按点选兜底）。
+        /// 用户 2026-11-16（任务表 1）：数字键 1-5 = 点选/取消手牌第 1-5 张。
+        /// 走 <see cref="OnHandCardClicked"/> 同一入口 → 与点卡**完全同语义**（再按一次取消、
+        /// 道具卡（铲/盆）也手持、造格模式自动退出退款、塔源在手时无效），只是省掉鼠标那一趟。
+        /// 暂停时不接（菜单遮罩在前）；胜负结算后照常可用（与点卡同口径）。
         /// </summary>
-        private bool StartHandCardDrag(int index)
+        private void HandleHandCardHotkeys()
         {
-            if (model == null || hand == null) return false;
-            if (index < 0 || index >= hand.Cards.Count) return false;
-            string card = hand.Cards[index];
-            if (card == HandModel.ShovelId || card == HandModel.PotId) return false; // 道具卡不拖
-            if (pickedTower != null) return false; // 塔源在手 → 不抢拖拽
-            if (redShovelMode) CancelRedShovel(true); // F1.3：拖字卡退出造格模式（与点选口径一致）
-
-            handDragging = true;
-            draggingCardIndex = index;
-            selectedCardIndex = index; // 拖拽 = 选中态（合法格高亮/放置谓词复用）；不立刻消费
-
-            var def = towerPool != null ? towerPool.Find(card) : null;
-            dragRange = def != null ? (float)def.range : 3f;
-
-            // 虚影：池取 TowerView，字 = 卡字，上浮 + 微放大（SetLifted 口径）
-            dragGhost = towerViews.Get(towerTemplate);
-            dragGhost.transform.SetParent(transform, false); // 挂 GameManager 根，不挂格
-            dragGhost.Show(card, 1);
-            dragGhost.SetLifted(true);
-
-            if (rangeIndicator != null) rangeIndicator.Show(dragRange, Vector3.zero); // 先亮，下一行跟手
-            UpdateHandCardDrag();
-            RecomputeHighlights();
-            RefreshHud(); // 手牌选中框/卖出钮可用态随拖拽选中刷新
-            return true;
-        }
-
-        /// <summary>F1.2 拖拽中每帧跟手：虚影上偏移 1.5 格 + 射程圈换位。</summary>
-        public void UpdateHandCardDrag()
-        {
-            if (!handDragging || dragGhost == null) return;
-            Vector3 wp = PointerWorldPos();
-            dragGhost.transform.position = new Vector3(wp.x, wp.y + DragGhostLiftY, -0.5f); // 上偏移 + 相机前
-            if (rangeIndicator != null) rangeIndicator.Show(dragRange, wp);
+            if (paused || model == null || hand == null) return;
+            for (int i = 0; i < HandHotkeys.Length; i++)
+            {
+                if (!Input.GetKeyDown(HandHotkeys[i]) && !Input.GetKeyDown(HandHotkeysKeypad[i])) continue;
+                if (i >= hand.Cards.Count) { SfxPlayer.ClickInvalid(); return; } // 空卡位：无效音，不动选中
+                SfxPlayer.Click(); // 与点卡同音（HandCard.OnMouseDown 同口径）
+                OnHandCardClicked(i);
+                return;
+            }
         }
 
         /// <summary>
-        /// F1.2 松手：射线到格 → 复用 OnCellClicked 全部分支（放塔/合并/铲/盆/文案）；
-        /// 空白/手牌区 → 回弹清选（不消费）。虚影/射程圈在此统一收。
+        /// 起手持（用户 2026-11-16 任务表 2）：点卡 / 数字键选中即「拿起」——塔虚影 + 射程圈
+        /// 持续跟手，**不必按住鼠标**（按住拖拽只是同一状态 + 松手即尝试落格/落卖钮）。
+        /// 放置谓词/合法格高亮全部复用 selectedCardIndex 旧通道，故点格即放、点卖钮即卖。
+        /// 道具卡（铲/盆）也手持（字跟手），但不画射程圈（它们不是塔）。
+        /// 返回 false = 这张卡拿不起来（空卡位 / 塔源在手）——调用方仍走点选兜底。
+        /// </summary>
+        private bool BeginCardCarry(int index)
+        {
+            if (model == null || hand == null) return false;
+            if (index < 0 || index >= hand.Cards.Count) return false;
+            if (pickedTower != null) return false; // 塔源在手 → 不抢手持（真值表：塔不回手牌）
+            string card = hand.Cards[index];
+            if (redShovelMode) CancelRedShovel(true); // 与点选口径一致：手持手牌退出造格模式（退款）
+
+            if (selectedCardIndex != index)
+            {
+                selectedCardIndex = index; // 手持 = 选中态（合法格高亮/放置谓词复用）；不立刻消费
+                RecomputeHighlights();
+                RefreshHud();              // 手牌朱框 / 卖出钮可用态随选中刷新
+            }
+
+            var def = towerPool != null ? towerPool.Find(card) : null;
+            dragRange = def != null ? (float)def.range : 3f;
+            dragGhostTool = card == HandModel.ShovelId || card == HandModel.PotId;
+
+            // 虚影：池取 TowerView，字 = 卡字，上浮 + 微放大（SetLifted 口径）；换卡复用同一枚
+            if (dragGhost == null)
+            {
+                dragGhost = towerViews.Get(towerTemplate);
+                dragGhost.transform.SetParent(transform, false); // 挂 GameManager 根，不挂格
+            }
+            dragGhost.Show(card, 1);   // 池化复用先复位（阶色/标记/缩放）
+            dragGhost.SetLifted(true); // 上浮 + 微放大 + 半透明 = 「拿在手上」
+            if (dragGhostTool)
+            {
+                // 道具卡字面用卡面褐（与手牌卡同色），别让人误读成一座塔
+                var tint = HandBar.ToolInk;
+                tint.a = 0.75f; // 与拿起半透明同档（TowerView.BaseColor 口径）
+                dragGhost.ShowToolTint(tint);
+            }
+
+            cardCarry = true;
+            draggingCardIndex = index;
+            UpdateCarryGhost(); // 立即到位（不等下一帧）
+            return true;
+        }
+
+        /// <summary>
+        /// 手持每帧跟手（用户 2026-11-16 任务表 2）：虚影在指针上方（上偏移 DragGhostLiftY + 拿起上浮），
+        /// 射程圈以指针为心（道具卡不画圈）。指针压到「卖」钮上 = 卖钮放大高亮 + 虚影先藏
+        /// （用户 2026-11-16 任务表 3：拖过去就知道这儿能卖，且别用虚影挡住「卖」字）。
+        /// </summary>
+        private void UpdateCarryGhost()
+        {
+            if (!cardCarry || dragGhost == null) return;
+            Vector3 wp = PointerWorldPos();
+            bool overSell = OverSellArea(wp);
+            if (dragGhost.gameObject.activeSelf == overSell) // 幂等：只在跨过卖钮时切一次
+                dragGhost.gameObject.SetActive(!overSell);
+            dragGhost.transform.position = new Vector3(wp.x, wp.y + DragGhostLiftY, -0.5f); // 上偏移 + 相机前
+            if (rangeIndicator != null)
+            {
+                // 道具卡不画圈；压在卖钮上也不画（圈会盖住整条手牌栏，且此刻语义是「卖」不是「放」）
+                if (dragGhostTool || overSell) rangeIndicator.Hide();
+                else rangeIndicator.Show(dragRange, wp);
+            }
+            if (handBar != null && pickedTower == null) handBar.SetSellEmphasis(overSell);
+        }
+
+        /// <summary>
+        /// 收手持态（幂等）：虚影还池 + 射程圈/卖钮高亮复原。
+        /// 与 selectedCardIndex 解耦——由 <see cref="SyncCardCarry"/> 在选中态变化后调用。
+        /// </summary>
+        private void ReleaseCardCarry()
+        {
+            if (!cardCarry && dragGhost == null) return;
+            cardCarry = false;
+            draggingCardIndex = -1;
+            if (dragGhost != null)
+            {
+                dragGhost.gameObject.SetActive(true); // 压在卖钮上时被藏过：还池前先复原
+                dragGhost.SetLifted(false);
+                towerViews.Release(dragGhost);
+                dragGhost = null;
+            }
+            if (rangeIndicator != null) rangeIndicator.Hide();
+            if (handBar != null && pickedTower == null) handBar.SetSellEmphasis(false);
+        }
+
+        /// <summary>
+        /// 手持态 ↔ 选中态逐帧同步（唯一开关）：选中 → 虚影跟手；清选/换卡 → 自动收/换字。
+        /// 逐帧兜底是刻意的——放置/合并/卖出/抽卡/点空白/右键/换关十几条路径都会改选中态，
+        /// 各写一次易漏（漏一处就有一枚幽灵字留在场上）；这里一处收口。
+        /// </summary>
+        private void SyncCardCarry()
+        {
+            bool want = !paused && model != null && hand != null && pickedTower == null
+                        && selectedCardIndex >= 0 && selectedCardIndex < hand.Cards.Count;
+            if (want)
+            {
+                if (!cardCarry || draggingCardIndex != selectedCardIndex)
+                    BeginCardCarry(selectedCardIndex); // 换卡 = 同一虚影换字（不重建）
+                if (cardCarry) UpdateCarryGhost();
+            }
+            else if (cardCarry)
+            {
+                ReleaseCardCarry();
+            }
+        }
+
+        /// <summary>拖拽中丢事件兜底（窗口外松手/失焦）：不落格、不卖，卡留在手上继续跟手。</summary>
+        private void CancelHandCardDrag()
+        {
+            handDragging = false;
+            pressedCardIndex = -1;
+            UpdateCarryGhost();
+        }
+
+        /// <summary>指针是否在卖出区（卖钮中心 SellDropRadius 内）。手持卡与拿起塔共用同一判定。</summary>
+        private bool OverSellArea(Vector3 worldPos)
+        {
+            return handBar != null &&
+                Vector2.Distance((Vector2)worldPos, (Vector2)handBar.SellButtonWorldPos) <= SellDropRadius;
+        }
+
+        /// <summary>
+        /// 松手（用户 2026-11-16 任务表 3）：**卖出区优先**——拖到「卖」钮松手 = 卖这张卡
+        /// （与点「卖」钮、拿起塔拖卖同一条 TrySell 路径：回墨 价值×50% + 飘字 + 教学事件）。
+        /// 其次射线到格 → 复用 OnCellClicked 全部分支（放塔/合并/铲/盆/文案）；消费了才收手持。
+        /// 空白/手牌区 → 回弹清选（不消费；「点选后跟手」的取消走再点同卡 / 点空白 / 右键）。
         /// </summary>
         private void EndHandCardDrag()
         {
-            if (!handDragging) return;
-            var cell = CellUnderPointer();
-            if (cell != null) OnCellClicked(cell); // 全复用（PlaceTower 内 hand.ConsumeAt(selectedCardIndex)）
-            else if (selectedCardIndex >= 0)
+            handDragging = false;
+            pressedCardIndex = -1;
+            if (!cardCarry)
             {
-                selectedCardIndex = -1;            // 空白：回弹 + 清选
-                RecomputeHighlights();
+                RefreshHud();
+                return;
             }
 
-            if (dragGhost != null) { towerViews.Release(dragGhost); dragGhost = null; }
-            if (rangeIndicator != null) rangeIndicator.Hide();
-            handDragging = false;
-            draggingCardIndex = -1;
-            pressedCardIndex = -1;
+            // ① 拖到卖出区松手 = 卖这张卡
+            if (OverSellArea(PointerWorldPos()))
+            {
+                TrySell();       // 选中卡分支：消费手牌 + 回墨 + 飘字 + TutorialEvent.Sell
+                SyncCardCarry(); // 卡已消费 → 收虚影（卖不出去则留在手上）
+                RefreshHud();
+                return;
+            }
+
+            // ② 拖到格 = 放塔/升阶/开垦/复绿（OnCellClicked 全分支；放置成功内部会清选中）
+            var cell = CellUnderPointer();
+            if (cell != null)
+            {
+                OnCellClicked(cell);
+                RefreshHud();
+                if (selectedCardIndex < 0) { SyncCardCarry(); return; } // 已消费：收手持
+                UpdateCarryGhost();                                     // 非法目标：留在手上继续跟手
+                return;
+            }
+
+            // ③ 空白/手牌区：回弹清选（不消费，旧口径零变化）
+            if (selectedCardIndex >= 0)
+            {
+                selectedCardIndex = -1;
+                RecomputeHighlights();
+            }
+            SyncCardCarry();
             RefreshHud();
         }
 
         /// <summary>
         /// 指针下的格子：**命中点 = 指针 + 虚影上偏移**（用户 2026-10-25：拖动时塔/虚影视觉上移 0.5 格，
         /// 落点判定也跟着上移 0.5，松手不再「往下跳半格」）。
+        /// </summary>
+        private GridCell CellUnderPointer() => CellAt(PointerWorldPos() + Vector3.up * DragGhostLiftY);
+
+        /// <summary>
+        /// 世界坐标下的格子（不加虚影偏移，供 D 键「指针卖塔」等**指向判定**用）。
         /// 优先取整查 grid（普通格）；查不到再 collider 命中（视觉搬出地图的临时格）。
         /// </summary>
-        private GridCell CellUnderPointer()
+        private GridCell CellAt(Vector3 wp)
         {
             if (grid == null) return null;
-            Vector3 wp = PointerWorldPos() + Vector3.up * DragGhostLiftY;
             var cell = grid.Get(Mathf.FloorToInt(wp.x + 0.5f), Mathf.FloorToInt(wp.y + 0.5f));
             if (cell != null) return cell;
             var hit = Physics2D.OverlapPoint(wp);
@@ -3074,9 +3245,8 @@ namespace WordWars
                 }
             }
 
-            // ① 卖出区优先
-            if (handBar != null &&
-                Vector2.Distance((Vector2)PointerWorldPos(), (Vector2)handBar.SellButtonWorldPos) <= SellDropRadius)
+            // ① 卖出区优先（与手持手牌拖卖同一判定：OverSellArea）
+            if (OverSellArea(PointerWorldPos()))
             {
                 TrySell(); // 拿起塔分支（回墨 价值×50%×字位 + 飘字 + 释放视图）
                 return;
@@ -3147,22 +3317,123 @@ namespace WordWars
 
             if (selectedCardIndex >= 0 && selectedCardIndex < hand.Cards.Count)
             {
-                string card = hand.Cards[selectedCardIndex];
-                var def = towerPool.Find(card);
-                int value = MergeRules.CardSellValue(def != null ? def.value : 0, gameParams.sellRate);
-                hand.ConsumeAt(selectedCardIndex);
-                selectedCardIndex = -1;
-                model.Ink += value;
-                sfx?.PlaySell(); // 卖出（ADR-083）
-                SpawnFloat("卖出 +" + value + "墨", at, BlueInk);
-                RecomputeHighlights();
-                RefreshHud();
-                tutorial?.Notify(TutorialEvent.Sell); // L0 教学：卖出完成（ADR-030）
+                SellCardAt(selectedCardIndex);
                 return;
             }
 
             SfxPlayer.ClickInvalid();
             SpawnFloat("先选塔防", at, GrayInk);
+        }
+
+        // ============ 用户 2026-11-16（第三轮键位）D = 卖指针下的塔 / 手牌 ============
+
+        /// <summary>
+        /// D 键：卖**指针指向**的东西——①手牌条上的那张卡 ②拿起中的塔（视觉就在指针上，
+        /// 原格已腾空，不单判就永远卖不掉）③指针所在格里的塔。三样都没有 = 无效
+        /// （只响一声无效音，不飘字、不扣墨、不改任何状态）。
+        /// 价格与点「卖」钮完全同源（塔 = 价值×50%×字位 / 卡 = 价值×50%），教学事件同发。
+        /// 暂停中不接（与空格抽牌同闸）；造格模式不改（D 只管卖，不动红铲的钱）。
+        /// </summary>
+        private void SellUnderPointer()
+        {
+            if (model == null || hand == null || handBar == null) return;
+            if (paused) return;
+            // 天赋·升阶秘籍「选一座塔」模式：这时的点击语义是选靶，D 不抢着卖（防手滑卖掉要升的塔）
+            if (tomeMode != 0) { SfxPlayer.ClickInvalid(); return; }
+            Vector3 wp = PointerWorldPos();
+
+            // ① 手牌优先：手牌条是 UI 行——指针压在卡位上就只认手牌（空卡位 = 无效），
+            //    不穿透到下面的格子（否则会隔着卡把底行格里的塔卖掉，手感是「背后被偷」）
+            int cardIdx = handBar.CardIndexAt(wp);
+            if (cardIdx >= 0)
+            {
+                if (cardIdx < hand.Cards.Count) SellCardAt(cardIdx);
+                else SfxPlayer.ClickInvalid();
+                return;
+            }
+
+            // ①.5 功能钮上同理：按钮背后的塔不卖（点也点不到它，口径一致）
+            if (handBar.IsOverButton(wp)) { SfxPlayer.ClickInvalid(); return; }
+
+            // ② 拿起中的塔（拖拽/拿起态视觉跟手）
+            if (pickedTower != null)
+            {
+                TrySell(); // 拿起塔分支：回墨 价值×50%×字位 + 飘字 + 释放视图
+                return;
+            }
+
+            // ③ 指针下格子里站着的塔
+            var cell = CellAt(wp);
+            if (cell != null && cell.Tower != null)
+            {
+                SellTowerInCell(cell);
+                return;
+            }
+
+            SfxPlayer.ClickInvalid(); // 没有可卖的 = 无效（用户口径「没有则无效」）
+        }
+
+        /// <summary>
+        /// 卖手牌第 index 张（选中后点/拖到「卖」钮、D 键指到手牌 —— 同一结算）。
+        /// 回墨 = 卡价值×50%；卖出后索引左移：卖的正是手持那张 → 清选中收虚影，
+        /// 手持的是它后面的卡 → 索引 -1 跟着走（`SyncCardCarry` 同一帧换字，不留空窗）。
+        /// </summary>
+        private void SellCardAt(int index)
+        {
+            if (model == null || hand == null || handBar == null || gameParams == null) return;
+            if (index < 0 || index >= hand.Cards.Count) return;
+
+            Vector3 at = handBar.SellButtonWorldPos + Vector3.up * 0.6f;
+            string card = hand.Cards[index];
+            var def = towerPool != null ? towerPool.Find(card) : null;
+            int value = MergeRules.CardSellValue(def != null ? def.value : 0, gameParams.sellRate);
+
+            hand.ConsumeAt(index);
+            if (selectedCardIndex == index) selectedCardIndex = -1;
+            else if (selectedCardIndex > index) selectedCardIndex--;
+
+            model.Ink += value;
+            sfx?.PlaySell(); // 卖出（ADR-083）
+            SpawnFloat("卖出 +" + value + "墨", at, BlueInk);
+            RecomputeHighlights();
+            RefreshHud();
+            SyncCardCarry(); // 选中已清/已左移 → 同一帧收虚影或换字
+            tutorial?.Notify(TutorialEvent.Sell); // L0 教学：卖出完成（ADR-030）
+        }
+
+        /// <summary>
+        /// 卖场上某格里的塔（D 键；与「拿起塔再点卖」同价：价值×50%×字位）。
+        /// 镜影/枭锁灯按既有口径拒绝（**拒绝不扣不错**——与拿起路径的拦截同文案）。
+        /// 结算顺序同 DestroyTowerCore（清格 → 还视图 → 删模型 → 断镜链），再加回墨/飘字/音效。
+        /// </summary>
+        private bool SellTowerInCell(GridCell cell)
+        {
+            if (model == null || cell == null || gameParams == null) return false;
+            var t = cell.Tower;
+            if (t == null) return false;
+
+            Vector3 above = CellTop(cell);
+            if (t.isMirror) { SfxPlayer.ClickInvalid(); SpawnFloat("镜影 · 不可卖", above, GrayInk); return false; }
+            if (t.locked) { SfxPlayer.ClickInvalid(); SpawnFloat("枭踞灯上", above, Vermilion); return false; }
+
+            int value = MergeRules.SellValue(t, gameParams.sellRate);
+            cell.Tower = null;
+            cell.RefreshVisuals();
+            if (towerViewMap.TryGetValue(t, out var view))
+            {
+                towerViewMap.Remove(t);
+                towerViews.Release(view);
+            }
+            model.RemoveTower(t); // 内含光集重算（灯被卖 → 迷雾挖洞即时收）
+            DetachMirror(t);      // F3.1：本体卖 → 对面镜像同灭（与拿起塔卖出同口径）
+
+            model.Ink += value;
+            sfx?.PlaySell(); // 卖出（ADR-083）
+            SpawnFloat("卖出 +" + value + "墨", above + Vector3.up * 0.2f, BlueInk);
+            RecomputeHighlights();
+            RefreshHud();
+            tutorial?.Notify(TutorialEvent.Sell); // L0 教学：卖出完成（ADR-030）
+            return true;
         }
 
         // ============ 格子交互（03 §4.3.1 交互真值表路由） ============
@@ -5261,11 +5532,9 @@ namespace WordWars
             nuoShenArriving = false;
             ClearShenMasks();
 
-            // F1（docs/14）：拖拽态随场清（防换关残留虚影/卡索引）
-            if (dragGhost != null) { towerViews.Release(dragGhost); dragGhost = null; }
-            if (rangeIndicator != null) rangeIndicator.Hide();
+            // F1（docs/14）：手持/拖拽态随场清（防换关残留虚影/卡索引）；用户 2026-11-16 手持态同此出口
+            ReleaseCardCarry();
             handDragging = false;
-            draggingCardIndex = -1;
             pressedCardIndex = -1;
 
             foreach (var view in activeProjectiles.Values)

@@ -269,6 +269,16 @@ namespace WordWars
             ApplyLabelColor(BaseColor());
         }
 
+        /// <summary>
+        /// 手持虚影·道具卡（铲/盆）着色（用户 2026-11-16）：字面用**卡面褐**（手牌卡同色），
+        /// 一眼读出「这是道具不是塔」。只在手持虚影上用——真塔的阶色/沉默灰/入梦色管线不受影响
+        /// （Show 会把字色重置回阶色，故每次手持起手 Show 后重刷一次即可）。
+        /// </summary>
+        public void ShowToolTint(Color tint)
+        {
+            ApplyLabelColor(tint);
+        }
+
         /// <summary>成为当前操作的合法目标（发现性规范 03 §4.3）：朱色光环。</summary>
         public void SetHighlight(bool on)
         {

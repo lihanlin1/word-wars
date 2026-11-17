@@ -197,7 +197,7 @@ namespace WordWars.EditorTools
             hud.levelText = MakeText(safeRootGo.transform, font, "", new Vector2(0f, 428f), TextAlignmentOptions.Right, 28);
             hud.levelText.color = new Color(0.55f, 0.53f, 0.50f); // 淡墨：关卷名做背景信息，不与波次抢视觉
             hud.hintText = MakeText(safeRootGo.transform, font,
-                "点手牌→点空地放塔 · 点塔拿起→点目标(移动/合并) · 抽=一口价补满 · 铲点荒地开垦 · 空格下一波 D抽 R重开 N换关",
+                "点手牌→点空地放塔 · 点塔拿起→点目标(移动/合并) · 抽=一口价补满 · 铲点荒地开垦 · 空格抽牌 D卖指针下的塔/手牌 R重开 N换关",
                 new Vector2(0f, 405f), TextAlignmentOptions.Center, 24);
             hud.hintText.color = new Color(0.55f, 0.53f, 0.50f);
             hud.hintText.enableWordWrapping = false; // 单行不折行
@@ -301,7 +301,7 @@ namespace WordWars.EditorTools
                 "\n\n按 Play：点「抽」一口价（池总价值）补满 5 张手牌 → 点手牌选字 → 点空地格放置。" +
                 "\n点塔 = 拿起（点空地移动 / 点同字同级塔合并升阶；拿起时显示射程圈）。" +
                 "\n铲点荒地开垦（15s，25 墨加速）；卖 = 卡价值×50%×字位。" +
-                "\n空格 = 提前召唤下一波，D = 抽卡，R = 重开，N = 推进（章内带塔 / 章界清场进新章；L0 教学 → ch1×5 → ch2×5 → ch3×5 → ch4×5 → ch5×5 平铺 26 关）。" +
+                "\n空格 = 抽牌，D = 卖指针下的塔/手牌（没有则无效），R = 重开，N = 推进（章内带塔 / 章界清场进新章；L0 教学 → ch1×5 → ch2×5 → ch3×5 → ch4×5 → ch5×5 平铺 26 关）。" +
                 "\n\n数值在 Assets/_Project/ScriptableObjects/ 用 Inspector 直接调（章图格子布局在 Chapters/，波次在 Levels/，界面布局在 UIPanelConfig.asset）。", "好");
         }
 

@@ -30,8 +30,12 @@ MonoBehaviour:
   maxTowerLevel: 5
   damageGrowth: 1.8
   inkGrowth: 2
-  arrowLength: 0.16
+  arrowLength: 0.6
+  arrowFallbackLength: 0.16
   arrowWidth: 0.05
+  arrowGlowAlpha: 0.45
+  arrowBacking: 1
+  projectileFps: 12
   toastFontSize: 7
   fogEnemyDim: 0.3
   fogEnemyAlpha: 0.55
