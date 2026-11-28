@@ -174,13 +174,16 @@ namespace WordWars
                 return;
             }
             var save = SaveSystem.Load();
-            int count = towerPool.chars.Count;
-            int cols = Mathf.Min(7, count);
+            // 用户 2026-11-28：「空」也进图鉴（它是一种特殊塔防卡 = 构筑占位卡），不在这里过滤
+            var defs = new List<TowerCharStats>();
+            foreach (var d in towerPool.chars)
+                if (d != null) defs.Add(d);
+            int count = defs.Count;
+            int cols = Mathf.Min(7, Mathf.Max(1, count));
             int owned = 0;
             for (int i = 0; i < count; i++)
             {
-                var def = towerPool.chars[i];
-                if (def == null) continue;
+                var def = defs[i];
                 bool unlocked = save != null && save.backpack != null &&
                                 save.backpack.ownedCards != null && save.backpack.ownedCards.Contains(def.charId);
                 if (unlocked) owned++;
@@ -238,16 +241,27 @@ namespace WordWars
             Label(detailRoot.transform, "Name", def.charId + role, new Vector3(-4.35f, 3.05f, -2.2f), 7f, Ink,
                 TextAlignmentOptions.Left, 12f);
 
-            string statLine = def.damage > 0
-                ? "伤害 " + def.damage.ToString("0.#") + "　·　攻击间隔 " + def.interval.ToString("0.##") +
-                  "s　·　射程 " + def.range.ToString("0.##") + " 格"
-                : "无攻击（经济塔）　·　射程 " + def.range.ToString("0.##") + " 格";
+            string statLine;
+            string metaLine;
+            if (def.placeholder)
+            {
+                // 用户 2026-11-28：「空」= 构筑占位卡（可以买、可以在构筑里勾，但不是场上的塔）
+                statLine = "构筑占位卡　·　占一个构筑格　·　不会被抽到";
+                metaLine = "卡价 0 墨　·　抽卡池少一种、一口价更低";
+            }
+            else
+            {
+                statLine = def.damage > 0
+                    ? "伤害 " + def.damage.ToString("0.#") + "　·　攻击间隔 " + def.interval.ToString("0.##") +
+                      "s　·　射程 " + def.range.ToString("0.##") + " 格"
+                    : "无攻击（经济塔）　·　射程 " + def.range.ToString("0.##") + " 格";
+                metaLine = "卡价 " + def.value + " 墨";
+                if (def.rangePerLevel > 0)
+                    metaLine += "　·　射程成长：每级 +" + def.rangePerLevel.ToString("0.##") + " 格";
+            }
             Label(detailRoot.transform, "Stats", statLine, new Vector3(-4.35f, 2.35f, -2.2f), 4.3f, FadeInk,
                 TextAlignmentOptions.Left, 12f);
 
-            string metaLine = "卡价 " + def.value + " 墨";
-            if (def.rangePerLevel > 0)
-                metaLine += "　·　射程成长：每级 +" + def.rangePerLevel.ToString("0.##") + " 格";
             Label(detailRoot.transform, "Meta", metaLine, new Vector3(-4.35f, 1.8f, -2.2f), 4.3f, BlueInk,
                 TextAlignmentOptions.Left, 12f);
 
@@ -282,6 +296,15 @@ namespace WordWars
         private List<string> Traits(TowerCharStats d)
         {
             var list = new List<string>();
+            if (d.placeholder)
+            {
+                // 用户 2026-11-28：「空」唯一的一条特性说明（数值区已换成占位文案）
+                list.Add("占一个构筑格，但不进抽卡池（永远不会被抽到）");
+                list.Add("卡价 0：不抬高抽卡一口价 → 抽卡更便宜");
+                list.Add("在构筑里用它换掉一张实卡 = 主动收窄卡池（更容易刷到想要的字）");
+                list.Add("不可放置、不可合成");
+                return list;
+            }
             switch (d.aoeShape)
             {
                 case AoeShape.Rect: list.Add("矩形溅射（" + d.aoeSize.ToString("0.##") + "×" + d.aoeParam.ToString("0.##") + " 格）"); break;
@@ -298,6 +321,7 @@ namespace WordWars
             if (d.wetDamageMult > 1.0) list.Add("对湿敌伤害 ×" + d.wetDamageMult.ToString("0.##"));
             if (d.freezeSeconds > 0) list.Add("命中冻结 " + d.freezeSeconds.ToString("0.#") + "s");
             if (d.burnDps > 0) list.Add("命中燃烧 " + d.burnDps.ToString("0.#") + "/s（" + d.burnSeconds.ToString("0.#") + "s）");
+            if (d.poisonDps > 0) list.Add("命中中毒 " + d.poisonDps.ToString("0.#") + "/s（" + d.poisonSeconds.ToString("0.#") + "s，不叠层）");
             if (d.createsMirror) list.Add("双面覆盖：对面生成镜像（" + (d.mirrorDamageRatio * 100f).ToString("0") + "% 伤害）");
             if (d.chainJumps > 0) list.Add("链电 " + d.chainJumps + " 跳（每跳 ×" + d.chainRatio.ToString("0.##") + "）");
             if (d.voidDamageMult > 1.0) list.Add("虚面伤害 ×" + d.voidDamageMult.ToString("0.##"));

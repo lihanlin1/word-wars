@@ -13,6 +13,8 @@ namespace WordWars
     ///   底「Σ 一口价 + 出阵大按钮」
     /// 世界坐标 + SpriteRenderer + 物理点击（镜像 HandBar 模式，无预制体）。
     /// 交互索引（DeckCard）：-1 = 出阵；-2 = 上一页；-3 = 下一页；0..n-1 = 背包卡；100+k = 构筑槽位 k。
+    /// 用户 2026-11-26：构筑**最少 4 张**即可出阵——第 5 格自动是「空」；空位不进抽卡池，
+    /// 所以一口价 = Σ（选中的卡），抽卡从选中的那几种里随机（张数不变，价格更低）。
     /// F4.2b 分页（05 §5 扩容阶梯「13-24 卡：分页优先于滚动」）：每页 6 列×2 行 = 12 张，
     /// 第 3 行起进第 2 页——页码并入背包区标签 + 两侧「上一页/下一页」按钮；
     /// 行数约束由分页接管（不再加密列数压 3 行——旧法「第三行」会撞 Σ 行）。
@@ -380,7 +382,8 @@ namespace WordWars
                 label.color = InkColor;
                 var def = pool != null ? pool.Find(c) : null;
                 var price = MakeLabel(go.transform, "Price", new Vector3(0f, -0.34f, -0.15f), CPriceFontSize);
-                price.text = def != null ? "价 " + def.value : "";
+                // 用户 2026-11-28：「空」= 构筑占位卡（价 0、不抽卡）——卡面直接写「占位」而不是「价 0」
+                price.text = def == null ? "" : (def.placeholder ? "占位" : "价 " + def.value);
                 price.color = BlueInk;
             }
 
@@ -424,10 +427,17 @@ namespace WordWars
 
             if (i < 0)
             {
-                if (CountSelected() != RequiredCount()) { SfxPlayer.ClickInvalid(); return; } // 未选满：出阵无效
+                if (CountSelected() < RequiredCount()) { SfxPlayer.ClickInvalid(); return; } // 张数不够：出阵无效
                 var chosen = new List<string>();
+                int real = 0;
                 for (int k = 0; k < cards.Count; k++)
-                    if (selected[k]) chosen.Add(cards[k]);
+                {
+                    if (!selected[k]) continue;
+                    chosen.Add(cards[k]);
+                    var d = pool != null ? pool.Find(cards[k]) : null;
+                    if (d == null || !d.placeholder) real++;
+                }
+                if (real == 0) { SfxPlayer.ClickInvalid(); return; } // 全是「空」= 抽卡池为空，拦下
                 SfxPlayer.Confirm(); // 出阵确认（ADR-083）
                 Hide();
                 onConfirm?.Invoke(chosen);
@@ -467,6 +477,8 @@ namespace WordWars
             return c;
         }
 
+        /// <summary>出阵张数下限：拥有多少就选多少（上限 5）。用户 2026-11-28：「空」改为可购买卡后，
+        /// 不再有「少选一张」的捷径——想少带一种卡就用「空」占位。</summary>
         private int RequiredCount() => Mathf.Min(DeckSize, cards.Count);
 
         /// <summary>构筑槽位 k 当前对应的背包卡下标（无 = -1）。</summary>
@@ -505,24 +517,32 @@ namespace WordWars
                 bool filled = idx >= 0;
                 slotBgs[k].color = filled ? CardPaper : EmptySlotBg;
                 slotFrames[k].color = filled ? Vermilion : EmptySlotEdge;
+                // 用户 2026-11-28：「空」现在是**可购买的占位卡**（走背包/构筑正常流程）——
+                // 空槽恢复成「＋请添加」，不再是自动补位的「空」。
                 slotLabels[k].text = filled ? cards[idx] : "＋";
                 slotLabels[k].color = filled ? InkColor : EmptySlotEdge;
             }
 
-            // Σ 一口价 + 出阵
+            // Σ 一口价 + 出阵（用户 2026-11-28：空 = 0 价值 + 不进抽卡池 → 选它只减卡种、不抬价）
             int count = CountSelected();
             int required = RequiredCount();
             int sum = 0;
+            int realCount = 0;
+            bool hasPlaceholder = false;
             for (int i = 0; i < cards.Count; i++)
             {
                 if (!selected[i]) continue;
                 var def = pool != null ? pool.Find(cards[i]) : null;
                 if (def != null) sum += def.value;
+                if (def != null && def.placeholder) hasPlaceholder = true;
+                else realCount++;
             }
-            sumLabel.text = "目前抽卡消耗 = " + sum + " 墨";
-            sumLabel.color = count == required ? BlueInk : Vermilion;
+            sumLabel.text = "抽卡消耗 = " + sum + " 墨 · " + count + "/" + DeckSize + " 张"
+                          + (hasPlaceholder ? "（空不抽卡）" : "");
+            // 出阵闸：选够张数 ∧ **至少有一张实卡**（全空 = 抽卡池为空，进关就废）
+            bool ok = count >= required && realCount > 0;
+            sumLabel.color = ok ? BlueInk : Vermilion;
 
-            bool ok = count == required;
             confirmBg.color = ok ? Vermilion : ConfirmDisabled;
             if (confirmLabel != null)
                 confirmLabel.color = ok ? CardPaper : new Color(0.85f, 0.83f, 0.78f, 0.9f);

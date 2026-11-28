@@ -18,4 +18,8 @@ MonoBehaviour:
   slotPriceGrowth: 1000
   tier6Price: 100
   chestGold: 2000
-  newTowerEnabled: 0
+  towerShop:
+  - charId: "\u7A7A"
+    price: 5000
+  - charId: "\u6BD2"
+    price: 2500

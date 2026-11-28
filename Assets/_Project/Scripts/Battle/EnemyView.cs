@@ -28,6 +28,9 @@ namespace WordWars
         private static readonly Color SlowTint = HexUtil.ToColor("#2B4C7E");      // 缓速（蓝墨）
         private static readonly Color FrozenTint = HexUtil.ToColor("#7FB5C9");    // 冻结（冰蓝）
         private static readonly Color StunTint = HexUtil.ToColor("#B8860B");      // 眩晕（琥珀金）
+        /// <summary>毒（中毒 / 毒减速）专属色：暗黄绿 `#7C7C24`——用户 2026-11-26 定，
+        /// 与水塔的缓速蓝、二阶塔的绿都分得开。飘字也取这一处（GameManager 直接引用），改色只改这里。</summary>
+        public static readonly Color PoisonTint = HexUtil.ToColor("#7C7C24");
         private int statusTint = 0;   // 0=朱 1=缓 2=冻（染色去重）
 
         // F2.1 幽夜敌 tint（06 §11.2）：雾中深色半透明剪影 / 入光全色现形。与状态色两层解耦——
@@ -54,6 +57,13 @@ namespace WordWars
         // 池化复用零残留（maskFlipRemaining 归零即无效果）。
         private const float MaskFlipSeconds = 0.26f;
         private float maskFlipRemaining;
+
+        // —— 用户 2026-11-28：受击白闪（方案 A）——命中当帧把字色拉向白再回落，叠在状态/雾色之上。
+        // 峰值 0.6 不是 1.0：宣纸是浅底，纯白 = 字消失 1~2 帧，看着像 bug；0.6 = 偏粉白的"被打一下"。
+        private const float HitFlashSeconds = 0.06f; // 白闪总时长（0.06s ≈ 4 帧）
+        private const float HitFlashPeak = 0.6f;     // 峰值白度（0=不变 1=纯白）
+        private float hitFlash;                       // >0 = 白闪剩余秒
+        private Color baseColor = Color.white;        // 当前"底色"（状态/雾/面合成后，未叠白闪）
 
         /// <summary>F5.3（ch5 傩面）：换脸瞬间播「面具翻过去」——X 轴压扁再展开。</summary>
         public void PlayMaskFlip()
@@ -107,7 +117,7 @@ namespace WordWars
             statusTint = 0; // F3.1：染色复位（池化复用残留——新敌无状态，回朱砂）
             maskTint = 0;   // F5.1：傩面脸染色复位（池化复用残留）
             maskFlipRemaining = 0f; // F5.3：翻转演出复位（池化复用残留）
-            var c = VermilionBase; c.a = 1f; label.color = c;
+            baseColor = VermilionBase; baseColor.a = 1f; hitFlash = 0f; ApplyLabelColor();
             fogged = false; fogDim = 1f; fogAlphaMul = 1f; // F2.1：池化复用复位（进关重算雾态）
             faceDimmed = false; // F2.4：池化复用复位（新敌先按激活面全色——OnEnemySpawned 再按面判定）
             transform.rotation = Quaternion.Euler(0f, 0f, 7f); // 敌字微歪斜
@@ -129,10 +139,12 @@ namespace WordWars
             return sb.ToString();
         }
 
-        /// <summary>受击反馈：短暂放大。</summary>
+        /// <summary>受击反馈（用户 2026-11-28 方案 A）：放大一拍 + 白闪（字色拉向白、0.06s 回落）。
+        /// 连击/AOE 反复命中 = 反复刷新峰值（不会越闪越亮）。</summary>
         public void FlashHit()
         {
             transform.localScale = Vector3.one * 1.25f;
+            hitFlash = HitFlashSeconds;
         }
 
         private void Update()
@@ -176,9 +188,12 @@ namespace WordWars
                 if (maskFlipRemaining <= 0f) maskFlipRemaining = 0f;
             }
 
-            // F3.1 状态染色（冻结 > 眩晕 > 缓速 > 常态；去重只在变化时写色）
+            // F3.1 状态染色（冻结 > 眩晕 > **中毒** > 缓速 > 常态；去重只在变化时写色）
+            // 用户 2026-11-26 修正：中毒排到缓速**之上**——毒塔命中会同时挂毒 + 减速，
+            // 若缓速优先，敌人刚被打中会先闪一秒「蓝墨」（那是水塔的语义），读起来像被水打了。
             int tint = State.frozenRemaining > 0 ? 2
                 : State.stunRemaining > 0 ? 3
+                : State.poisonRemaining > 0 ? 4
                 : State.slowRemaining > 0 ? 1 : 0;
             if (tint != statusTint)
             {
@@ -190,12 +205,23 @@ namespace WordWars
             //（有意每帧写色——其余敌走去重管线；入光/栖灯 litCache true → 本分支停写，
             // 由 F2.2 SetFogTint 链的去重触发刷常态色，切换干净。雾中枭被 IsLit 拦截
             // 永不被命中 → 无状态色可冲突）。枭专属：ch1/2 无枭零路径。
-            if (State.charId == "枭" && !State.litCache)
+            bool owlPulse = State.charId == "枭" && !State.litCache;
+            if (owlPulse)
             {
                 var c = VermilionBase;
                 c.a = 0.45f + 0.55f * Mathf.Abs(Mathf.Sin(Time.time * 5f));
-                label.color = c;
+                baseColor = c;
             }
+
+            // 用户 2026-11-28 受击白闪（方案 A）：命中当帧把字色拉向白（峰值 0.6，偏粉白——
+            // 宣纸是浅底，纯白会像"字消失"），0.06s 线性回落；叠在状态色/雾色之上。
+            // 每帧只在白闪期间写色（无白闪 = 零开销，仍走去重管线）。
+            if (hitFlash > 0f)
+            {
+                hitFlash = Mathf.Max(0f, hitFlash - Time.deltaTime);
+                ApplyLabelColor();
+            }
+            else if (owlPulse) ApplyLabelColor();
 
             if (State.dead) deathTimer = 0.3f;
             else if (State.reached)
@@ -264,6 +290,7 @@ namespace WordWars
             {
                 c = statusTint == 2 ? FrozenTint
                     : statusTint == 3 ? StunTint
+                    : statusTint == 4 ? PoisonTint
                     : statusTint == 1 ? SlowTint
                     : maskTint == 1 ? NuoGreenTint
                     : maskTint == 2 ? NuoGoldTint : VermilionBase;
@@ -273,6 +300,20 @@ namespace WordWars
             {
                 c.r *= FaceDimTint.r; c.g *= FaceDimTint.g; c.b *= FaceDimTint.b;
                 c.a *= FaceDimAlpha;
+            }
+            baseColor = c;      // 用户 2026-11-28：这里只定"底"，受击白闪在 ApplyLabelColor 里叠
+            ApplyLabelColor();
+        }
+
+        /// <summary>把「底色 + 受击白闪」合成后写到字上（写色唯一出口；alpha 保持底色，暗面不被白闪提亮）。</summary>
+        private void ApplyLabelColor()
+        {
+            var c = baseColor;
+            if (hitFlash > 0f)
+            {
+                float a = c.a;
+                c = Color.Lerp(c, Color.white, HitFlashPeak * Mathf.Clamp01(hitFlash / HitFlashSeconds));
+                c.a = a;
             }
             label.color = c;
         }

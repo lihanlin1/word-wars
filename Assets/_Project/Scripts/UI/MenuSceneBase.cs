@@ -57,6 +57,40 @@ namespace WordWars
                 Debug.LogWarning("[Menu] 场景不在 Build Settings：" + scene + "（跑一次「Word Wars/Setup/重建主界面与选关场景」）");
         }
 
+        private static Sprite menuArrow;
+        /// <summary>
+        /// 程序生成的白色三角（朝右；旋转 180° = 朝左）。菜单里的翻页/翻章箭头用它——
+        /// 楷体 SDF 里没有 ◀/▶ 这类几何字形，直接写字符会渲染成方框（用户 2026-11-28 实测）。
+        /// </summary>
+        protected static Sprite ArrowSprite()
+        {
+            if (menuArrow != null) return menuArrow;
+            const int n = 32;
+            var tex = new Texture2D(n, n, TextureFormat.RGBA32, false)
+            {
+                name = "MenuArrow",
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear,
+            };
+            var px = new Color32[n * n];
+            for (int y = 0; y < n; y++)
+            {
+                for (int x = 0; x < n; x++)
+                {
+                    float u = (x + 0.5f) / n;                   // 0 左底 → 1 右尖
+                    float half = (1f - u) * 0.46f;
+                    float v = Mathf.Abs((y + 0.5f) / n - 0.5f);
+                    float a = Mathf.Clamp01((half - v) / (1f / n) + 0.5f);
+                    px[y * n + x] = new Color32(255, 255, 255, (byte)(a * 255f));
+                }
+            }
+            tex.SetPixels32(px);
+            tex.Apply(false, true);
+            menuArrow = Sprite.Create(tex, new Rect(0f, 0f, n, n), new Vector2(0.5f, 0.5f), n);
+            menuArrow.name = "MenuArrow";
+            return menuArrow;
+        }
+
         protected TextMeshPro Label(Transform parent, string text, Vector3 pos, float size, Color color,
             TextAlignmentOptions align = TextAlignmentOptions.Center, float width = 8f)
         {

@@ -64,6 +64,12 @@ namespace WordWars
         public double burnSeconds;
         [Tooltip("F4.1 火/炮：每整秒一跳燃烧伤害；灰烬增益 = ×GameParams.ashDamageMult（施加侧 AshBuffLookup——F7.4 起该塔直接攻击同享）")]
         public double burnDps;
+        [Tooltip("用户 2026-11-26 毒：命中挂毒秒数（0=无毒——ch1-5 其余卡零路径）")]
+        public double poisonSeconds;
+        [Tooltip("毒：每整秒一跳的毒伤（不叠层取最高、刷新时长；不吃灰烬增益、不受火免疫影响）")]
+        public double poisonDps;
+        [Tooltip("用户 2026-11-28 空：构筑占位卡——可购买/可在构筑里勾选，但**永不进抽卡池**、不可放置、不抬一口价（value 设 0）")]
+        public bool placeholder;
         [Tooltip("F3.1（ch5 镜）：建成时在**对面同坐标**生成镜像（= 双面覆盖卡）；对面同格已有塔 → 红框禁放")]
         public bool createsMirror;
         [Tooltip("F3.1 镜像伤害比例（镜 = 0.5 → 22 伤的镜像 11 伤/1.0s）；镜像不可卖/升/移，本体卖/毁同步消失")]

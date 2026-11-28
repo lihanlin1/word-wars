@@ -119,10 +119,21 @@ namespace WordWars
             int t6 = save.tier6Unlocked != null ? save.tier6Unlocked.Count : 0;
             int towers = Tier6Chars().Count; // 铲/盆不参与 6 阶（用户 2026-11-07）
 
-            // 1) 新塔防（占位）
-            AddRow(0, "新塔防",
-                shopConfig != null && shopConfig.newTowerEnabled ? "新内容即将开放" : "后续版本开放",
-                string.Empty, "未开放", null, RowKind.Soon);
+            // 1) 塔防（用户 2026-11-26：买断制 → 进背包 → 构筑里勾选，全局通用）
+            int towerTotal = shopConfig != null && shopConfig.towerShop != null ? shopConfig.towerShop.Count : 0;
+            int towerOwned = 0;
+            if (towerTotal > 0)
+                for (int i = 0; i < shopConfig.towerShop.Count; i++)
+                {
+                    var it = shopConfig.towerShop[i];
+                    if (it != null && IsTowerOwned(it.charId)) towerOwned++;
+                }
+            AddRow(0, "塔防",
+                towerTotal > 0 ? "买断制：拥有后可在构筑里勾选（任何关都能用）" : "后续版本开放",
+                towerTotal > 0 ? "已拥有 " + towerOwned + "/" + towerTotal : string.Empty,
+                towerTotal > 0 ? "查看" : "未开放",
+                towerTotal > 0 ? (Action)OpenTowerShop : null,
+                towerTotal > 0 ? RowKind.View : RowKind.Soon);
 
             // 2) 墨上限
             AddRow(1, "墨上限",
@@ -299,6 +310,73 @@ namespace WordWars
             OpenTier6();
         }
 
+        // ================= 塔防（用户 2026-11-26） =================
+
+        private bool IsTowerOwned(string charId) =>
+            !string.IsNullOrEmpty(charId) && save != null && save.backpack != null &&
+            save.backpack.ownedCards != null && save.backpack.ownedCards.Contains(charId);
+
+        private void OpenTowerShop()
+        {
+            if (shopConfig == null || shopConfig.towerShop == null || shopConfig.towerShop.Count == 0)
+            {
+                CloseOverlay();
+                Flash("商店未配置塔防（ShopConfig.towerShop）");
+                return;
+            }
+
+            var list = shopConfig.towerShop;
+            int owned = 0;
+            for (int i = 0; i < list.Count; i++)
+                if (list[i] != null && IsTowerOwned(list[i].charId)) owned++;
+
+            var t = OpenOverlay("塔 防", "已拥有 " + owned + "/" + list.Count + "　·　买断后进背包，构筑里勾选");
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                var item = list[i];
+                if (item == null) continue;
+                var def = towerPool != null ? towerPool.Find(item.charId) : null;
+                int col = i % 4, row = i / 4;
+                int rowLen = Mathf.Min(4, list.Count - row * 4);
+                float x = (col - (rowLen - 1) * 0.5f) * 3.95f;
+                float y = 1.05f - row * 2.70f;
+
+                bool has = IsTowerOwned(item.charId);
+                Card(t, x, y, 3.85f, 2.55f, has ? CardPaperOwned : CardPaper,
+                    has ? (Action)null : () => BuyTower(item));
+
+                // 塔字就是卡面（大字），下面是定位与价格
+                LabelAligned(t, item.charId, new Vector3(x, y + 0.62f, -2.18f), 9f,
+                    has ? Fade : Ink, TextAlignmentOptions.Center, 3.4f);
+                LabelAligned(t, def != null ? def.role : "塔字池里没有这个字",
+                    new Vector3(x, y - 0.02f, -2.2f), 3.2f, Fade, TextAlignmentOptions.Center, 3.4f);
+                LabelAligned(t, has ? "已拥有" : PriceLabel(item.price),
+                    new Vector3(x, y - 0.92f, -2.2f), 3.9f, has ? Fade : Gold,
+                    TextAlignmentOptions.Center, 3.4f);
+            }
+        }
+
+        /// <summary>买断一座塔：扣金币 → 背包 + 构筑（未满自动上位）→ 写档。重复购买按已拥有拦。</summary>
+        private void BuyTower(TowerShopEntry item)
+        {
+            if (item == null || string.IsNullOrEmpty(item.charId)) return;
+            if (IsTowerOwned(item.charId)) return;
+            if (towerPool != null && towerPool.Find(item.charId) == null)
+            {
+                Flash("塔字池里没有「" + item.charId + "」（先跑 Setup 自愈）");
+                return;
+            }
+            if (!TryPay(item.price)) return;
+
+            var bp = new BackpackSystem();
+            bp.LoadFrom(save);
+            bp.AddCard(item.charId);
+            bp.WriteTo(save);
+            Persist();
+            OpenTowerShop();
+        }
+
         // ================= 遮罩面板 =================
 
         private void CloseOverlay()
@@ -464,9 +542,9 @@ namespace WordWars
 
         // ================= 6 阶解锁 =================
 
-        /// <summary>6 阶只对「塔」开放：铲/盆是功能牌，没有阶（用户 2026-11-07）。</summary>
+        /// <summary>6 阶只对「塔」开放：铲/盆是功能牌、空是构筑占位卡，都没有阶（用户 2026-11-07 / 2026-11-28）。</summary>
         private static bool HasTier6(TowerCharStats d) =>
-            d != null && d.charId != "铲" && d.charId != "盆";
+            d != null && d.charId != "铲" && d.charId != "盆" && !d.placeholder;
 
         private List<TowerCharStats> Tier6Chars()
         {

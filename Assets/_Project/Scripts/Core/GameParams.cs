@@ -210,6 +210,9 @@ namespace WordWars
         public float nuoGraceSeconds = 1.5f;
         [Tooltip("赤脸：劈最近一塔的间隔（秒；毁塔不毁格。黄底 6）")]
         public float nuoRedSmashInterval = 6f;
+        [Tooltip("毁塔前摇（用户 2026-11-26）：起手到落刀的秒数——期间目标格红闪读秒，" +
+                 "玩家可拿起/挪走塔来躲开（赤脸与傩神共用。黄底 1.2）")]
+        public float smashWarnSeconds = 1.2f;
         [Tooltip("青脸：移速乘（黄底 1.25）")]
         public float nuoGreenSpeedMult = 1.25f;
         [Tooltip("青脸：受到伤害乘（血薄 = 唯一高效输出窗。黄底 1.5）")]
@@ -268,6 +271,10 @@ namespace WordWars
         public int nukePerChapter = 6;
         [Tooltip("核弹伤害（全图，含 Boss；黄底 10000）")]
         public double nukeDamage = 10000;
+        [Tooltip("核弹代价（用户 2026-11-26 定案）：不再毁塔，改为全场塔**停火** N 秒（黄底 2）")]
+        public float nukeStunSeconds = 2f;
+        [Tooltip("停火期间每点一下塔，剩余停火 -N 秒（连点可提前唤醒；黄底 0.4 ≈ 5 下）")]
+        public float nukeWakeClickSeconds = 0.4f;
         [Tooltip("咋瓦鲁多：时停秒数（黄底 5）")]
         public float timeStopSeconds = 5f;
         [Tooltip("升阶秘籍：冷却秒数（黄底 60）")]

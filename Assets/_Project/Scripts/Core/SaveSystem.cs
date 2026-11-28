@@ -99,6 +99,8 @@ namespace WordWars
         public bool sfxOn = true;
         public bool bgmOn = true;
         public float speed = 1f;
+        /// <summary>用户 2026-11-26：天赋按钮列是否收纳（收起只留把手）。旧档缺省 false = 展开。</summary>
+        public bool talentCollapsed;
     }
 
     [Serializable]

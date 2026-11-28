@@ -422,6 +422,15 @@ namespace WordWars.EditorTools
                     chs.GetArrayElementAtIndex(i).objectReferenceValue =
                         AssetDatabase.LoadAssetAtPath<ChapterConfig>(ChapterDir + "/Chapter" + (i + 1) + ".asset");
             }
+            // 选关场景（LevelSelectController）：章节表 → 世界地图/章节路径页显示章名（如「水泽卷」）
+            var chs2 = so.FindProperty("chapters");
+            if (chs2 != null)
+            {
+                chs2.arraySize = 5;
+                for (int i = 0; i < 5; i++)
+                    chs2.GetArrayElementAtIndex(i).objectReferenceValue =
+                        AssetDatabase.LoadAssetAtPath<ChapterConfig>(ChapterDir + "/Chapter" + (i + 1) + ".asset");
+            }
             // 商店场景（ShopController）
             var sc = so.FindProperty("shopConfig");
             if (sc != null) sc.objectReferenceValue = AssetDatabase.LoadAssetAtPath<ShopConfig>(ShopConfigPath);
@@ -879,9 +888,24 @@ namespace WordWars.EditorTools
                 new TowerCharStats { charId = "矛", role = "中远程群体", value = 14, damage = 12, interval = 1.2, range = 3.0, ranged = true, aoeShape = AoeShape.Rect, aoeSize = 2, aoeParam = 1 },   // 命中点矩形 2×1，仅地面
                 new TowerCharStats { charId = "墨", role = "经济产墨", value = 16, damage = 0, interval = 1.0, inkPerPulse = 1 },
                 new TowerCharStats { charId = "铲", role = "机制卡·开垦(放塔流程拦截)", value = 6, damage = 0, interval = 1.0 },
+                // 用户 2026-11-28：「空」= 构筑占位卡（商店可买、构筑可勾）——value 0、永不进抽卡池、不可放置
+                new TowerCharStats
+                {
+                    charId = "空", role = "构筑占位卡·不参与抽卡（0 价值）", value = 0,
+                    damage = 0, interval = 1.0, placeholder = true,
+                },
                 new TowerCharStats { charId = "棍", role = "近战范围", value = 12, damage = 14, interval = 1.3, range = 1.5, aoeShape = AoeShape.Circle, aoeSize = 1.5 },                        // 塔中心圆 r1.5，仅地面
                 new TowerCharStats { charId = "戟", role = "近战重范围", value = 16, damage = 28, interval = 1.6, range = 2.0, aoeShape = AoeShape.Sector, aoeSize = 2, aoeParam = 120 },         // 塔中心扇形 120°r2，仅地面
                 new TowerCharStats { charId = "弩", role = "远程狙击", value = 18, damage = 40, interval = 1.4, range = 4.5, antiAir = true, ranged = true, rangePerLevel = 0.25 },
+                // 用户 2026-11-26：商店塔「毒」——远程范围毒伤 + 命中减速（不对空、不叠伤、不可放灰烬格）
+                new TowerCharStats
+                {
+                    charId = "毒", role = "远程范围毒伤·命中减速", value = 18,
+                    damage = 9, interval = 1.4, range = 3.6, ranged = true,
+                    aoeShape = AoeShape.Circle, aoeSize = 1.0,      // 命中点圆 r1（「一格左右」的范围伤害）
+                    slowFactor = 0.3, slowSeconds = 1.0,            // 命中减速 1 秒
+                    poisonSeconds = 3, poisonDps = 6,               // 毒：3s 内每整秒 6（不叠层取最高）
+                },
                 Chapter2Water, Chapter2Fisherman, Chapter2Ice, // F3：水系三卡（GDD §5.2 黄底；渔塔=Fisherman 避与鱼敌重名——CS0102 实录）
                 Chapter3Lamp, Chapter3Mage,                   // F3.4（ch3）：灯/法（GDD §5.2 黄底）
                 Chapter4Fire,                                  // F4.2（ch4）：火山四卡之一（GDD §5.5 黄底）

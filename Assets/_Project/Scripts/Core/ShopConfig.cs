@@ -1,7 +1,19 @@
+using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace WordWars
 {
+    /// <summary>塔防商店条目（用户 2026-11-26）：买断制——买下即进背包，构筑里可勾选（全局通用）。</summary>
+    [Serializable]
+    public class TowerShopEntry
+    {
+        [Tooltip("塔字（须在塔字池里，如 毒）")]
+        public string charId = "";
+        [Tooltip("金币价格（0 = 免费/待填）")]
+        public int price = 0;
+    }
+
     /// <summary>
     /// 局外商店价格（用户 2026-11-04，ADR-085）：全部黄底，Inspector 直接改。
     /// 缺省 0 = 免费（价格待用户填）；公式：第 n 次购买 = base + growth × n（n 从 0 起）。
@@ -30,8 +42,9 @@ namespace WordWars
         [Tooltip("集齐 5 星（该章该模式 5 关全通）可领一次的金币数；0 = 待填")]
         public int chestGold = 0;
 
-        [Header("新塔防（占位：暂不实现）")]
-        public bool newTowerEnabled = false;
+        [Header("塔防（用户 2026-11-26：买断制，买下即进背包 → 构筑里勾选）")]
+        [Tooltip("列表顺序 = 商店卡片顺序；charId 必须在塔字池里；price 0 = 免费/待填")]
+        public List<TowerShopEntry> towerShop = new List<TowerShopEntry>();
 
         /// <summary>当前已买 steps 步时，再买一步的价格。</summary>
         public int InkStepPrice(int steps) => Mathf.Max(0, inkStepPrice + inkStepPriceGrowth * Mathf.Max(0, steps));

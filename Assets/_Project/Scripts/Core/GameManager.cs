@@ -170,10 +170,23 @@ namespace WordWars
         private DiaryPanel diaryPanel;                    // P6 日记画面（章首关）
         private TalentPanel talentPanel;                  // v4：困难章天赋配置面板
 
-        // —— v4 天赋按钮（核弹 / 时停 / 升阶秘籍×2）——
-        private GameObject nukeBtn, timeBtn, tomeBtn, tomePoorBtn;
-        private SpriteRenderer nukeBg, timeBg, tomeBg, tomePoorBg;
-        private TextMeshPro nukeLabel, timeLabel, tomeLabel, tomePoorLabel;
+        // —— v4 天赋按钮（核弹 / 时停 / 升阶秘籍×2；用户 2026-11-26：收纳把手 + 冷却进度条）——
+        private class TalentBtnUi
+        {
+            public GameObject root;      // holder（显隐单位）
+            public SpriteRenderer bg;    // 纸底（就绪/未就绪两档色）
+            public SpriteRenderer fill;  // 进度条（用户 2026-11-26 二版：**铺满整块按钮**，只改 scale/位置）
+            public SpriteRenderer arrow; // 收纳把手的三角（程序生成，不依赖字体字形）
+            public TextMeshPro label;
+            public float width, height;  // 世界尺寸（条宽/条高用）
+            public string lastText;      // 文字去重（TMP 同值会早退，但字符串拼接/比较仍是白给）
+            public bool lastReady;       // 就绪态去重（底色）
+            public float lastFill = -1f; // 条去重
+        }
+
+        private TalentBtnUi nukeUi, timeUi, tomeUi, tomePoorUi, talentToggleUi;
+        private bool talentCollapsed;     // 收纳态（存档记忆；用户 2026-11-26）
+        private bool talentStateLoaded;   // 收纳态是否已从存档读出（Build 早于读档）
         private bool timeStopUsedThisLevel;
         private int tomeMode;             // 0=未选 1=正版 2=劣版
         private float tomeCd1, tomeCd2;
@@ -365,6 +378,7 @@ namespace WordWars
                 NuoGreenSpeedMult = gameParams.nuoGreenSpeedMult,          //   青脸速 ×1.25
                 NuoGreenDamageTakenMult = gameParams.nuoGreenDamageTakenMult, // 青脸受伤 ×1.5（输出窗）
                 NuoRedSmashInterval = gameParams.nuoRedSmashInterval,      // 赤脸劈塔间隔 6s
+                SmashWarnSeconds = gameParams.smashWarnSeconds,            // 用户 2026-11-26：毁塔前摇 1.2s（可躲）
                 NuoGoldWarnSeconds = gameParams.nuoGoldWarnSeconds,        // 金脸起手 2s（可被打断）
                 NuoGoldSealSeconds = gameParams.nuoGoldSealSeconds,        //   封印 3s
                 NuoGoldCdSeconds = gameParams.nuoGoldCdSeconds,            //   打断/封印后 6s
@@ -402,6 +416,8 @@ namespace WordWars
             model.NuoMaskWarn += OnNuoMaskWarn;     // F5.1（ch5 傩面）：换脸预告（面具翻转+起势）
             model.NuoMaskChanged += OnNuoMaskChanged; // F5.1：换脸完成（字色随脸 + 脸名飘字）
             model.NuoSmashTower += OnNuoSmashTower;       // F5.2 赤脸：毁塔不毁格
+            model.SmashWarnStarted += OnSmashWarnStarted; // 用户 2026-11-26：毁塔前摇起手（红闪 + 读秒）
+            model.SmashDodged += OnSmashDodged;           // 用户 2026-11-26：前摇落空（拿起/挪走/换面）
             model.NuoGoldCast += OnNuoGoldCast;           // F5.2 金脸：起手锁定
             model.NuoGoldInterrupted += OnNuoGoldInterrupted; // F5.2 金脸：换面打断
             model.NuoSealApplied += OnNuoSealApplied;     // F5.2 金脸：封印落地
@@ -473,7 +489,16 @@ namespace WordWars
             }
             GameSession.Reset(); // 消费会话参数
             resumingSave = save != null && !session; // F2.4：直接启动/读档续玩 = 地皮按章内状态
+            PrewarmFontGlyphs(); // 用户 2026-11-26：动态字体开局预热（消掉波次中途扩图集造成的闪字/卡顿）
             RequestEnterLevel(startIdx, startField);
+        }
+
+        /// <summary>用户 2026-11-28：「空」= 构筑占位卡（TowerPoolDef.placeholder）——
+        /// 可以买、可以在构筑里勾，但不进抽卡池、不抬一口价、不可放置。</summary>
+        private bool IsDeckPlaceholder(string charId)
+        {
+            var d = towerPool != null ? towerPool.Find(charId) : null;
+            return d != null && d.placeholder;
         }
 
         /// <summary>
@@ -481,6 +506,35 @@ namespace WordWars
         /// ScreenSpaceOverlay 永远渲染在世界精灵之上，靠 z 压不住。
         /// </summary>
         private Canvas HudCanvas => hud != null ? hud.GetComponentInParent<Canvas>() : null;
+
+        /// <summary>
+        /// 字体预热（用户 2026-11-26 移动端「敌字闪一下」）：动态 SDF 字体第一次用到某个字会**扩图集**，
+        /// 那一刻所有用这套字体的 TMP 都要重算/重传，移动端最容易被看成「字在别处闪一下」。
+        /// 开局把进战场一定会出现的字（敌字 + 塔字 + 关卡名 + 章名 + 高频飘字）一次性烘进图集，
+        /// 后面整局都没有新字形。缺字只 LogWarning，不阻断（退回原来的按需扩图集）。
+        /// </summary>
+        private void PrewarmFontGlyphs()
+        {
+            if (font == null) return;
+            var sb = new System.Text.StringBuilder();
+            if (enemyTable != null && enemyTable.enemies != null)
+                foreach (var e in enemyTable.enemies) if (e != null) sb.Append(e.charId);
+            if (towerPool != null && towerPool.chars != null)
+                foreach (var t in towerPool.chars) if (t != null) sb.Append(t.charId);
+            if (levels != null)
+                foreach (var l in levels) if (l != null) sb.Append(l.title);
+            if (chapter != null) sb.Append(chapter.title);
+            // 高频飘字/HUD 文案（不全——够覆盖绝大多数波次中途出字）
+            sb.Append("墨印波备战攻防塔卖出半价升阶合成开垦完成荒地水格灰烬镜影枭踞灯上落空醒晕封梦秒清通卷轴失守核弹停火鲜");
+            if (sb.Length == 0) return;
+
+            string missing;
+            font.TryAddCharacters(sb.ToString(), out missing);
+            if (!string.IsNullOrEmpty(missing))
+                Debug.LogWarning("[Font] 预热缺字（字形表里没有，会显示空白）：" + missing);
+            else
+                Debug.Log("[Font] 字形预热完成（" + sb.Length + " 字）");
+        }
 
         /// <summary>构筑面板（运行时自建，世界坐标；镜像 HandBar 模式；布局走 UIPanelConfig）。</summary>
         private void CreateDeckPanel()
@@ -1138,48 +1192,174 @@ namespace WordWars
         }
 
         // ============ v4 天赋按钮（核弹 / 咋瓦鲁多 / 升阶秘籍） ============
+        // 用户 2026-11-26：①加**收纳把手**（收起时整列只剩把手，把棋盘左缘让出来）
+        //                ②按钮改**冷却/次数进度条**（条只改 transform，不碰 TMP 网格）
 
         private void BuildTalentButtons()
         {
-            nukeBtn = MakeTalentBtn("核弹", new Vector3(-8.55f, 0.95f, -1.6f), UseNuke, out nukeBg, out nukeLabel);
-            timeBtn = MakeTalentBtn("时停", new Vector3(-8.55f, 0.05f, -1.6f), UseTimeStop, out timeBg, out timeLabel);
-            tomeBtn = MakeTalentBtn("秘籍", new Vector3(-8.55f, -0.85f, -1.6f), () => StartTome(1), out tomeBg, out tomeLabel);
-            tomePoorBtn = MakeTalentBtn("劣籍", new Vector3(-8.55f, -1.75f, -1.6f), () => StartTome(2), out tomePoorBg, out tomePoorLabel);
+            // 把手在最上（y=1.9，按钮列头顶）：收起 = 只留它，展开 = 4 个按钮依次落下。
+            // 三角是**程序生成的 Sprite**（用户 2026-11-26：▾/▸ 字形字体里没有，会出方框）
+            talentToggleUi = MakeTalentBtn("天赋", new Vector3(-8.55f, 1.90f, -1.6f), new Vector2(1.55f, 0.46f),
+                ToggleTalentPanel, 3.6f, withArrow: true);
+            nukeUi = MakeTalentBtn("核弹", new Vector3(-8.55f, 0.95f, -1.6f), new Vector2(1.55f, 0.72f), UseNuke, 4.2f);
+            timeUi = MakeTalentBtn("时停", new Vector3(-8.55f, 0.05f, -1.6f), new Vector2(1.55f, 0.72f), UseTimeStop, 4.2f);
+            tomeUi = MakeTalentBtn("秘籍", new Vector3(-8.55f, -0.85f, -1.6f), new Vector2(1.55f, 0.72f), () => StartTome(1), 4.2f);
+            tomePoorUi = MakeTalentBtn("劣籍", new Vector3(-8.55f, -1.75f, -1.6f), new Vector2(1.55f, 0.72f), () => StartTome(2), 4.2f);
         }
 
-        private GameObject MakeTalentBtn(string text, Vector3 pos, Action onClick,
-            out SpriteRenderer bg, out TextMeshPro label)
+        /// <summary>
+        /// 16×16 白三角（朝右）——收纳把手用。字体里没有 ▾/▸ 这类几何字符（SDF 里会渲染成方框），
+        /// 所以三角形走程序化 Sprite：旋转 -90° = 朝下（展开态）。静态缓存，只生成一次。
+        /// </summary>
+        private static Sprite talentArrowSprite;
+        private static Sprite TalentArrowSprite()
         {
+            if (talentArrowSprite != null) return talentArrowSprite;
+            const int n = 32;
+            var tex = new Texture2D(n, n, TextureFormat.RGBA32, false)
+            {
+                name = "TalentArrow",
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear,
+            };
+            var px = new Color32[n * n];
+            for (int y = 0; y < n; y++)
+            {
+                for (int x = 0; x < n; x++)
+                {
+                    float u = (x + 0.5f) / n;                   // 0 左底 → 1 右尖
+                    float half = (1f - u) * 0.46f;              // 越靠右越窄
+                    float v = Mathf.Abs((y + 0.5f) / n - 0.5f); // 0 中线 → 0.5 边
+                    float a = Mathf.Clamp01((half - v) / (1f / n) + 0.5f); // 1px 软边
+                    px[y * n + x] = new Color32(255, 255, 255, (byte)(a * 255f));
+                }
+            }
+            tex.SetPixels32(px);
+            tex.Apply(false, true);
+            talentArrowSprite = Sprite.Create(tex, new Rect(0f, 0f, n, n), new Vector2(0.5f, 0.5f), n);
+            talentArrowSprite.name = "TalentArrow";
+            return talentArrowSprite;
+        }
+
+        /// <summary>建一颗天赋按钮：holder（显隐）→ body（纸底 + 判定）→ fill（整块进度条）+ label（字挂 holder 等比）。</summary>
+        private TalentBtnUi MakeTalentBtn(string text, Vector3 pos, Vector2 size, Action onClick, float fontSize,
+            bool withArrow = false)
+        {
+            var ui = new TalentBtnUi { width = size.x, height = size.y };
             var holder = new GameObject("TalentBtn_" + text);
             holder.transform.SetParent(transform, false);
             holder.transform.position = pos;
+            ui.root = holder;
 
             var body = new GameObject("Body", typeof(SpriteRenderer), typeof(BoxCollider2D));
             body.transform.SetParent(holder.transform, false);
-            body.transform.localScale = new Vector3(1.55f, 0.72f, 1f);
-            bg = body.GetComponent<SpriteRenderer>();
-            bg.sprite = whiteSprite;
-            bg.color = new Color(0.93f, 0.89f, 0.80f, 0.95f);
+            body.transform.localScale = new Vector3(size.x, size.y, 1f);
+            ui.bg = body.GetComponent<SpriteRenderer>();
+            ui.bg.sprite = whiteSprite;
+            ui.bg.color = new Color(0.93f, 0.89f, 0.80f, 0.95f);
             body.GetComponent<BoxCollider2D>().size = Vector2.one * 1.02f;
             body.AddComponent<WorldButton>().Init(onClick, null);
 
+            // 进度条：holder 子物体（不吃 body 的非等比缩放）。用户 2026-11-26 二版：
+            // **整块按钮**当进度条——宽度 = 按钮宽 × p，高度略收（留纸边），字压在上面
+            var fillGo = new GameObject("Fill", typeof(SpriteRenderer));
+            fillGo.transform.SetParent(holder.transform, false);
+            fillGo.transform.localPosition = new Vector3(0f, 0f, -0.05f);
+            ui.fill = fillGo.GetComponent<SpriteRenderer>();
+            ui.fill.sprite = whiteSprite;
+            ui.fill.color = new Color(Vermilion.r, Vermilion.g, Vermilion.b, 0.22f);
+
             var go = new GameObject("Label", typeof(RectTransform), typeof(MeshRenderer), typeof(MeshFilter));
             go.transform.SetParent(holder.transform, false);
-            go.transform.localPosition = new Vector3(0f, 0.02f, -0.15f);
-            label = go.AddComponent<TextMeshPro>();
-            label.font = font;
-            label.fontSize = 4.2f;
-            label.alignment = TextAlignmentOptions.Center;
-            label.enableWordWrapping = false;
-            label.color = HexUtil.ToColor("#26231F");
-            label.text = text;
+            go.transform.localPosition = new Vector3(withArrow ? -0.22f : 0f, 0.02f, -0.15f);
+            ui.label = go.AddComponent<TextMeshPro>();
+            ui.label.font = font;
+            ui.label.fontSize = fontSize;
+            ui.label.alignment = TextAlignmentOptions.Center;
+            ui.label.enableWordWrapping = false;
+            ui.label.color = HexUtil.ToColor("#26231F");
+            ui.label.text = text;
             go.GetComponent<RectTransform>().sizeDelta = new Vector2(2.4f, 1f);
 
+            if (withArrow)
+            {
+                var arrowGo = new GameObject("Arrow", typeof(SpriteRenderer));
+                arrowGo.transform.SetParent(holder.transform, false);
+                arrowGo.transform.localPosition = new Vector3(size.x * 0.33f, 0f, -0.14f);
+                arrowGo.transform.localScale = new Vector3(0.19f, 0.19f, 1f);
+                ui.arrow = arrowGo.GetComponent<SpriteRenderer>();
+                ui.arrow.sprite = TalentArrowSprite();
+                ui.arrow.color = HexUtil.ToColor("#26231F");
+            }
+
+            // 建出来就是「就绪纸底 + 初始文字」：去重基线对齐当前外观，首帧只有真要变才写
+            ui.lastText = text;
+            ui.lastReady = true;
+
             holder.SetActive(false);
-            return holder;
+            return ui;
         }
 
-        /// <summary>每帧刷新天赋按钮（显示条件 = 本章天赋已激活；核弹剩余/秘籍 CD）。</summary>
+        /// <summary>收纳开关（用户 2026-11-26）：收起 = 整列只剩把手；状态写档记忆。</summary>
+        private void ToggleTalentPanel()
+        {
+            talentCollapsed = !talentCollapsed;
+            if (save != null)
+            {
+                if (save.settings == null) save.settings = new SettingsData();
+                save.settings.talentCollapsed = talentCollapsed;
+                SaveSystem.Write(save);
+            }
+            UpdateTalentButtons();
+        }
+
+        private static void SetTalentShown(TalentBtnUi ui, bool on)
+        {
+            if (ui == null || ui.root == null) return;
+            if (ui.root.activeSelf != on) ui.root.SetActive(on);
+        }
+
+        /// <summary>按钮文字 + 就绪底色（都做去重：同值不写 TMP、不改材质色）。</summary>
+        private void SetTalentLabel(TalentBtnUi ui, string text, bool ready)
+        {
+            if (ui == null) return;
+            if (ui.lastText != text)
+            {
+                ui.lastText = text;
+                ui.label.text = text;
+            }
+            if (ui.lastReady != ready)
+            {
+                ui.lastReady = ready;
+                ui.bg.color = ready ? new Color(0.93f, 0.86f, 0.76f, 0.95f)
+                                    : new Color(0.62f, 0.58f, 0.52f, 0.90f);
+                ui.label.color = ready ? HexUtil.ToColor("#26231F") : GrayInk;
+            }
+        }
+
+        /// <summary>
+        /// 进度条：p = 已恢复比例（0 空 → 1 满）。用户 2026-11-26 二版：**整块按钮当条**——
+        /// 宽 = 按钮宽 × p（左对齐）、高 = 按钮高 × 0.9（留一圈纸边），字压在上面。
+        /// 只改 scale/localPosition，零 TMP 重建。
+        /// </summary>
+        private static void SetTalentFill(TalentBtnUi ui, float p, bool ready)
+        {
+            if (ui == null || ui.fill == null) return;
+            float v = Mathf.Clamp01(p);
+            float w = ui.width * 0.97f;
+            float h = ui.height * 0.88f;
+            if (Mathf.Abs(v - ui.lastFill) > 0.004f)
+            {
+                ui.lastFill = v;
+                ui.fill.transform.localScale = new Vector3(Mathf.Max(0.0001f, w * v), h, 1f);
+                ui.fill.transform.localPosition = new Vector3(-w * 0.5f + w * v * 0.5f, 0f, -0.05f); // 左对齐
+            }
+            var c = ready ? new Color(Vermilion.r, Vermilion.g, Vermilion.b, 0.30f)
+                          : new Color(Vermilion.r, Vermilion.g, Vermilion.b, 0.16f);
+            ui.fill.color = c;
+        }
+
+        /// <summary>每帧刷新天赋按钮（显示条件 = 本章天赋已激活 × 未收纳；核弹剩余/秘籍 CD 走进度条）。</summary>
         private void UpdateTalentButtons()
         {
             if (model == null) return;
@@ -1189,37 +1369,68 @@ namespace WordWars
             if (model.TimeStopRemaining > 0)
                 model.TimeStopRemaining = System.Math.Max(0.0, model.TimeStopRemaining - dt);
 
+            // 收纳态：Build 早于读档，首帧补读一次
+            if (!talentStateLoaded && save != null)
+            {
+                talentStateLoaded = true;
+                talentCollapsed = save.settings != null && save.settings.talentCollapsed;
+            }
+
             bool nuke = IsTalentActive(TalentIds.Nuke);
             bool stop = IsTalentActive(TalentIds.TimeStop);
             bool tome = IsTalentActive(TalentIds.Upgrade);
             bool tomePoor = IsTalentActive(TalentIds.UpgradePoor);
+            bool any = nuke || stop || tome || tomePoor;
 
-            if (nukeBtn != null) nukeBtn.SetActive(nuke);
-            if (timeBtn != null) timeBtn.SetActive(stop);
-            if (tomeBtn != null) tomeBtn.SetActive(tome);
-            if (tomePoorBtn != null) tomePoorBtn.SetActive(tomePoor);
-            if (!nuke && !stop && !tome && !tomePoor) return;
+            int nukeMax = gameParams != null ? Mathf.Max(1, gameParams.nukePerChapter) : 6;
+            int nukeLeft = save != null && save.hardChapterState != null ? Mathf.Max(0, save.hardChapterState.nukeLeft) : 0;
+            bool nukeReady = nuke && nukeLeft > 0;
+            bool stopReady = stop && !timeStopUsedThisLevel;
+            bool tomeReady = tome && tomeCd1 <= 0f;
+            bool poorReady = tomePoor && tomeCd2 <= 0f;
+            int readyCount = (nukeReady ? 1 : 0) + (stopReady ? 1 : 0) + (tomeReady ? 1 : 0) + (poorReady ? 1 : 0);
+
+            SetTalentShown(talentToggleUi, any);
+            if (any)
+            {
+                // 把手：收起时露出"还有几个能用"（天赋 3 + 右向三角），展开时是普通的 ▾（下向三角）
+                SetTalentLabel(talentToggleUi,
+                    talentCollapsed ? "天赋 " + readyCount : "天赋", readyCount > 0);
+                SetTalentFill(talentToggleUi, talentCollapsed ? readyCount / 4f : 0f, readyCount > 0);
+                if (talentToggleUi.arrow != null)
+                    talentToggleUi.arrow.transform.localRotation = Quaternion.Euler(0f, 0f, talentCollapsed ? 0f : -90f);
+            }
+
+            bool show = any && !talentCollapsed;
+            SetTalentShown(nukeUi, show && nuke);
+            SetTalentShown(timeUi, show && stop);
+            SetTalentShown(tomeUi, show && tome);
+            SetTalentShown(tomePoorUi, show && tomePoor);
+            if (!show) return;
 
             if (nuke)
             {
-                int left = save != null && save.hardChapterState != null ? save.hardChapterState.nukeLeft : 0;
-                nukeLabel.text = "核弹 " + Mathf.Max(0, left);
-                nukeBg.color = left > 0 ? new Color(0.93f, 0.86f, 0.76f, 0.95f) : new Color(0.62f, 0.58f, 0.52f, 0.9f);
+                SetTalentLabel(nukeUi, "核弹 " + nukeLeft + "/" + nukeMax, nukeReady);
+                SetTalentFill(nukeUi, (float)nukeLeft / nukeMax, nukeReady);
             }
             if (stop)
             {
-                timeLabel.text = timeStopUsedThisLevel ? "时停 已用" : "时停";
-                timeBg.color = timeStopUsedThisLevel ? new Color(0.62f, 0.58f, 0.52f, 0.9f) : new Color(0.93f, 0.89f, 0.80f, 0.95f);
+                SetTalentLabel(timeUi, timeStopUsedThisLevel ? "时停 已用" : "时停", stopReady);
+                SetTalentFill(timeUi, stopReady ? 1f : 0f, stopReady);
             }
             if (tome)
             {
-                tomeLabel.text = tomeCd1 > 0f ? "秘籍 " + Mathf.CeilToInt(tomeCd1) : (tomeMode == 1 ? "秘籍·选塔" : "秘籍");
-                tomeBg.color = tomeCd1 > 0f ? new Color(0.62f, 0.58f, 0.52f, 0.9f) : new Color(0.93f, 0.86f, 0.76f, 0.95f);
+                float total = gameParams != null ? Mathf.Max(0.1f, gameParams.tomeCd) : 60f;
+                SetTalentLabel(tomeUi, tomeCd1 > 0f ? "秘籍 " + Mathf.CeilToInt(tomeCd1) + "s"
+                                                   : (tomeMode == 1 ? "秘籍 · 点塔" : "秘籍"), tomeReady);
+                SetTalentFill(tomeUi, tomeCd1 > 0f ? 1f - tomeCd1 / total : 1f, tomeReady);
             }
             if (tomePoor)
             {
-                tomePoorLabel.text = tomeCd2 > 0f ? "劣籍 " + Mathf.CeilToInt(tomeCd2) : (tomeMode == 2 ? "劣籍·选塔" : "劣籍");
-                tomePoorBg.color = tomeCd2 > 0f ? new Color(0.62f, 0.58f, 0.52f, 0.9f) : new Color(0.93f, 0.86f, 0.76f, 0.95f);
+                float total = gameParams != null ? Mathf.Max(0.1f, gameParams.tomePoorCd) : 30f;
+                SetTalentLabel(tomePoorUi, tomeCd2 > 0f ? "劣籍 " + Mathf.CeilToInt(tomeCd2) + "s"
+                                                       : (tomeMode == 2 ? "劣籍 · 点塔" : "劣籍"), poorReady);
+                SetTalentFill(tomePoorUi, tomeCd2 > 0f ? 1f - tomeCd2 / total : 1f, poorReady);
             }
         }
 
@@ -1231,12 +1442,60 @@ namespace WordWars
             hs.nukeLeft--;
             nukesUsedThisLevel++;
             model.DamageAll(gameParams != null ? gameParams.nukeDamage : 10000);
-            NukeFriendlyFire(); // 用户 2026-11-05：核弹有友伤——场上塔防全毁（手牌/备用槽保留）
+            NukeStunAll(); // 用户 2026-11-26 定案：不再毁塔，改全场停火（可点塔提前唤醒）
             sfx?.PlayNuke();
             StartCoroutine(ShakeCamera(0.35f, 0.28f));
             SpawnFloat("核 弹 ！", new Vector3(0f, 2.2f, 0f), Vermilion, 20f);
             SaveSystem.Write(save);
             RefreshHud();
+        }
+
+        /// <summary>
+        /// 核弹代价（用户 2026-11-26 定案，取代 ADR-086 的「全毁友伤」）：全场塔**停火** N 秒，
+        /// 资产一件不毁（手牌/备用槽/塔全保留）。停火期间**连点某座塔可提前唤醒**——
+        /// 每点一下减 nukeWakeClickSeconds，归零即恢复（WakeStunnedTower）。
+        /// 只停攻击：墨塔照产墨（与经济塔解耦，免得一次核弹把整局经济按住）。
+        /// </summary>
+        private void NukeStunAll()
+        {
+            if (model == null || gameParams == null) return;
+            double secs = gameParams.nukeStunSeconds;
+            if (secs <= 0) return;
+            int n = 0;
+            for (int i = 0; i < model.Towers.Count; i++)
+            {
+                var t = model.Towers[i];
+                if (t == null) continue;
+                if (t.damage <= 0) continue; // 纯经济塔（墨/渔/幡）没有「火」可停——不浪费一个「晕」标记
+                t.stunRemaining = System.Math.Max(t.stunRemaining, secs);
+                n++;
+            }
+            if (n > 0)
+                SpawnFloat("塔 停火 " + secs.ToString("0.#") + "s · 连点可唤醒",
+                    new Vector3(0f, -2.6f, 0f), GrayInk, 9f);
+            RefreshHud(); // 立刻上「晕」标记（RefreshTowerSilence 在 RefreshHud 里）
+        }
+
+        /// <summary>
+        /// 停火中点塔 = 拍醒（用户 2026-11-26）：每点减 nukeWakeClickSeconds，归零即恢复。
+        /// 停火期间**不拿起**——否则连点会变成「拿起/放下」循环，拍醒手感全废；
+        /// 醒来后再点就是正常拿起/移动。
+        /// </summary>
+        private void WakeStunnedTower(GridCell cell)
+        {
+            if (cell == null || cell.Tower == null) return;
+            var t = cell.Tower;
+            float step = gameParams != null ? gameParams.nukeWakeClickSeconds : 0.4f;
+            t.stunRemaining = System.Math.Max(0.0, t.stunRemaining - step);
+
+            if (towerViewMap.TryGetValue(t, out var view)) view.Pop(); // 每一下都弹一下（连点有反馈）
+            bool awake = t.stunRemaining <= 0;
+            if (awake)
+            {
+                sfx?.PlayPickup(); // 恢复音（与拿起同一档）
+                SpawnFloat("醒", CellTop(cell) + Vector3.up * 0.6f, BlueInk, 10f);
+            }
+            RefreshHud(); // 标记/按钮态同帧收口（RefreshTowerSilence 看 stunRemaining）
         }
 
         /// <summary>
@@ -1756,11 +2015,10 @@ namespace WordWars
                 btnNext.SetText("下一关");
                 btnRetry.SetText("重玩本关");
             }
-            else if (mode == 1) // 章末：单钮清场回 L1（右下下一波原位）
+            else if (mode == 1) // 章末（用户 2026-11-28）：回选关（领宝箱）+ 重玩本关
             {
-                nextHolder.localPosition = resultSlot;
-                btnNext.SetText("回第一章");
-                retryHolder.gameObject.SetActive(false);
+                btnNext.SetText("回选关");
+                btnRetry.SetText("重玩本关");
             }
             else // 失败：单钮回滚（左下角）
             {
@@ -1783,12 +2041,12 @@ namespace WordWars
         {
             if (won)
             {
+                // 用户 2026-11-28：**打完一章 → 回选关界面**（不再直接进下一章第一关）——
+                // 让玩家明确"这一章结束了"，顺便去章节列表领宝箱。未胜的 N 快进仍直接跳关（调试用）。
+                if (IsChapterLastLevel(levelIndex)) { GoLevelSelectAfterChapter(); return; }
                 int next = levelIndex + 1;
-                if (next < levels.Length)
-                    // F4.3（ADR-031）章界检测：下一关换章图 → 清场带背包（塔/垦地不带；背包/构筑全保留）
-                    RequestEnterLevel(next, ChapterOf(levels[next]) != activeChapter ? null : CaptureField(), true);
-                else
-                    RequestEnterLevel(1, null, true); // 原型全通（二L5 毕业考通关）：清场回 L1 重开循环，背包/构筑保留
+                // F4.3（ADR-031）章界检测：下一关换章图 → 清场带背包（塔/垦地不带；背包/构筑全保留）
+                RequestEnterLevel(next, ChapterOf(levels[next]) != activeChapter ? null : CaptureField(), true);
             }
             else
             {
@@ -1799,6 +2057,42 @@ namespace WordWars
                 // 章界/环绕换章照样清场（同上分支口径）；章内则照搬当前场（含塔与垦地）
                 RequestEnterLevel(next, ChapterOf(levels[next]) != activeChapter ? null : CaptureField(), true);
             }
+        }
+
+        /// <summary>本关是不是它所在章的最后一场（末关也算）。用户 2026-11-28：章末走「回选关」。</summary>
+        private bool IsChapterLastLevel(int index)
+        {
+            if (levels == null || levels.Length == 0) return true;
+            if (index < 0 || index >= levels.Length) return true;
+            if (index >= levels.Length - 1) return true; // 全卷末关
+            return ChapterOf(levels[index + 1]) != ChapterOf(levels[index]);
+        }
+
+        /// <summary>
+        /// 章末回选关（用户 2026-11-28）：把「继续存档」推进到下一关（不带上一关的关前快照），
+        /// 再切 LevelSelect——玩家看到章节完成度 + 可领的宝箱。
+        /// </summary>
+        private void GoLevelSelectAfterChapter()
+        {
+            if (save != null && CurrentChapterState != null)
+            {
+                int next = Mathf.Min(levelIndex + 1, levels.Length - 1);
+                if (next > levelIndex)
+                {
+                    CurrentChapterState.levelIndex = next;          // 继续存档 = 下一关
+                    CurrentChapterState.levelStartSnapshot = null;  // 下一关从干净场开始（与直接进关同口径）
+                    SaveSystem.Write(save);                         // 直写：绕开 WriteSave 会用旧 snapshot 覆盖
+                }
+            }
+            if (Application.CanStreamedLevelBeLoaded("LevelSelect"))
+            {
+                UnityEngine.SceneManagement.SceneManager.LoadScene("LevelSelect");
+                return;
+            }
+            // 兜底：LevelSelect 没进 Build Settings 时别把玩家卡死在结算页——按旧逻辑直接进下一关
+            Debug.LogWarning("[GM] LevelSelect 不在 Build Settings，章末回退为直接进下一关");
+            int fallback = Mathf.Min(levelIndex + 1, levels.Length - 1);
+            if (fallback != levelIndex) RequestEnterLevel(fallback, null, true);
         }
 
         /// <summary>R：回滚本关开始快照（ADR-018）。</summary>
@@ -2047,6 +2341,10 @@ namespace WordWars
                     UpdateTrample();                 // F6.1：麟践踏光环（格变灰 + 提示圈随行——同闸：暂停/胜负同冻结）
                     UpdateHomeInk(Time.deltaTime);   // 家（用户 2026-10-23）：每 5s 产墨（胜负同冻结）
                 }
+
+                // 用户 2026-11-26：毁塔前摇红闪/读秒——**放在胜负闸外**：战斗刚结束时若还有一记
+                // 起手没落，提示自己走完消失，不留一个红框读秒定在场上（暂停仍冻结）
+                UpdateSmashWarn();
 
                 // F3.1 修订（ch5）：镜像不占格 → 每帧摆显隐/空心描边（被占则隐）；F3.4 幡魂计数小字。
                 RefreshMirrorPresentation();
@@ -2865,18 +3163,18 @@ namespace WordWars
                 hud.SetWaveText("通关");
 
             // 通关横幅文案（结算画面关闭后才亮；uGUI 永远盖在世界 UI 上，不能与结算同屏）
+            // 用户 2026-11-28：章末（含全卷末关）→ 结果按钮走「回选关」，横幅提示去领宝箱；
+            // 章内 → 双钮（下一关带塔推进）。文案去掉「按 N 进入新地图」（新流程是回选关）。
+            bool chapterEnd = IsChapterLastLevel(levelIndex);
             string bannerMsg;
-            if (levelIndex < levels.Length - 1)
-            {
-                // F4.3（ADR-031）：章界过关（下一关换章）文案区分——清场推进 vs 章内带塔推进
-                bannerMsg = ChapterOf(levels[levelIndex + 1]) != activeChapter
-                    ? "章节通关！下一关将进入新地图"
-                    : "通关！按 N 带塔进下一关 · R 重玩本关";
-            }
+            if (chapterEnd)
+                bannerMsg = levelIndex < levels.Length - 1
+                    ? "章节通关！回选关领宝箱"
+                    : "全卷通关！感谢游玩！";
             else
-                bannerMsg = "全卷通关！感谢游玩！";
+                bannerMsg = "通关！按 N 带塔进下一关 · R 重玩本关";
 
-            int resultMode = levelIndex < levels.Length - 1 ? 0 : 1;
+            int resultMode = chapterEnd ? 1 : 0; // 1 = 章末（回选关 + 重玩本关）
 
             // P5（用户 2026-10-25）：首次通关 + 本关有奖励卡 → 先出结算画面；
             // 无奖励 / 重打旧关 → 跳过结算，直接横幅 + 结果按钮。
@@ -3448,6 +3746,9 @@ namespace WordWars
             // 战斗与生产冻结——「可操作但经济塔停产」正解）。
             if (model == null || cell == null) return;
             if (TryUseTomeOn(cell)) return; // 天赋·升阶秘籍：选塔模式下点塔直接结算
+            // 用户 2026-11-26：停火中（核弹代价）点塔 = 拍醒——优先于一切拿起/放置分支，
+            // 否则连点会变成「拿起→放下」循环（醒来后再点才是正常拿起）
+            if (cell.Tower != null && cell.Tower.stunRemaining > 0) { WakeStunnedTower(cell); return; }
 
             // —— 源 = 拿起中的塔（移动 / 合并 / 取消）——
             if (pickedTower != null)
@@ -3742,6 +4043,8 @@ namespace WordWars
                 landPulseSlower = def.landPulseSlower, // F3.3：渔陆上跳隔 ×2
                 burnSeconds = def.burnSeconds,         // F4.1/F4.2：火/炮命中挂燃（0 = 无燃烧零路径）
                 burnDps = def.burnDps,
+                poisonSeconds = def.poisonSeconds,     // 用户 2026-11-26：毒命中挂毒（0 = 无毒零路径）
+                poisonDps = def.poisonDps,
                 chainJumps = def.chainJumps,           // F3.2：链电参数（雷）
                 chainRatio = def.chainRatio,
                 chainRadius = def.chainRadius,
@@ -3875,6 +4178,7 @@ namespace WordWars
             }
             pickedTower = cell.Tower;
             pickedOrigin = cell;
+            pickedTower.picked = true; // 用户 2026-11-26：拿起 = 离开棋盘（毁塔前摇落刀时据此判躲开）
             sfx?.PlayPickup(); // 拿起塔（ADR-083）
             pickedView = towerViewMap.TryGetValue(pickedTower, out var v) ? v : null;
             cell.Tower = null;       // 腾出；原格虚影占位（点它 = 取消放回）
@@ -3969,6 +4273,8 @@ namespace WordWars
 
         private void ClearPickupState()
         {
+            // 用户 2026-11-26：拿起标记随拿起态收（唯一出口——取消/移动/卖出/合并/换关全经此）
+            if (pickedTower != null) pickedTower.picked = false;
             pickedTower = null;
             pickedOrigin = null;
             pickedView = null;
@@ -4272,6 +4578,11 @@ namespace WordWars
             RecordCodexEnemy(e != null ? e.charId : null); // 图鉴：记录已遭遇敌字
             var view = enemyViews.Get(enemyTemplate);
             view.Show(e);
+            // 用户 2026-11-26（移动端闪字）：池化视图复用时它的世界坐标还停在上一只敌消失的地方，
+            // 而 EnemyView.Update 本帧可能已经跑过 → 会有一帧「敌字在别处闪一下」。
+            // 出生同帧直接把位置钉到模型坐标（飞行敌含悬空高度，与 Update 同口径；z 同 Update）。
+            var spawnPos = model.GetEnemyPosition(e);
+            view.transform.position = new Vector3(spawnPos.x, spawnPos.y, -0.4f);
             view.SetFaceDim(e.face != model.ActiveFace && !e.crossFaceAttackable); // F2.4（ch5 双面）：对面上场的敌 = 半透明冷色；F6.1 傩神跨面不暗显
             activeEnemies[e] = view;
             if (e.isBoss) bossSpawnClock = waveClock; // F7.1 探针：Boss 入场钟（③ 拉锯时长量数）
@@ -4346,6 +4657,7 @@ namespace WordWars
         /// </summary>
         private void OnNuoSmashTower(EnemyState e, TowerState t)
         {
+            HideSmashWarn(); // 用户 2026-11-26：前摇落刀 → 收提示
             if (t == null) return;
             if (pickedTower == t)
             {
@@ -4376,6 +4688,95 @@ namespace WordWars
         private void OnNuoGoldCast(EnemyState e, TowerState t)
         {
             SpawnFloat("念咒中", (Vector3)model.GetEnemyPosition(e) + Vector3.up * 0.9f, NuoGoldInk, 11f);
+        }
+
+        // ============ 用户 2026-11-26：毁塔前摇提示（赤脸 / 傩神共用单实例） ============
+
+        private GameObject smashWarnRoot;
+        private SpriteRenderer smashWarnRing;
+        private TextMeshPro smashWarnLabel;
+        private float smashWarnLeft;
+        private int smashWarnShownSec = -1;
+        private static readonly Color SmashWarnInk = HexUtil.ToColor("#B83A2E"); // 朱：与「危险/毁」同色
+
+        /// <summary>前摇提示骨架（懒建；单个实例——同时最多一次起手）。</summary>
+        private void EnsureSmashWarn()
+        {
+            if (smashWarnRoot != null) return;
+            smashWarnRoot = new GameObject("SmashWarn");
+            smashWarnRoot.transform.SetParent(transform, false);
+
+            var ringGo = new GameObject("Ring", typeof(SpriteRenderer));
+            ringGo.transform.SetParent(smashWarnRoot.transform, false);
+            ringGo.transform.localPosition = Vector3.zero;
+            ringGo.transform.localScale = new Vector3(1.02f, 1.02f, 1f);
+            smashWarnRing = ringGo.GetComponent<SpriteRenderer>();
+            smashWarnRing.sprite = whiteSprite;
+            smashWarnRing.color = new Color(SmashWarnInk.r, SmashWarnInk.g, SmashWarnInk.b, 0.3f);
+
+            var cnt = new GameObject("Count", typeof(RectTransform), typeof(MeshRenderer), typeof(MeshFilter));
+            cnt.transform.SetParent(smashWarnRoot.transform, false);
+            cnt.transform.localPosition = new Vector3(0f, 0.95f, -0.02f);
+            smashWarnLabel = cnt.AddComponent<TextMeshPro>();
+            smashWarnLabel.font = font;
+            smashWarnLabel.fontSize = 9f;
+            smashWarnLabel.alignment = TextAlignmentOptions.Center;
+            smashWarnLabel.color = SmashWarnInk;
+            smashWarnLabel.enableWordWrapping = false;
+            ((RectTransform)cnt.transform).sizeDelta = new Vector2(1.6f, 0.6f);
+
+            smashWarnRoot.SetActive(false);
+        }
+
+        /// <summary>起手：目标格（起手坐标）朱闪 + 头顶读秒；z 在格子前、塔后（不糊住塔字）。</summary>
+        private void ShowSmashWarn(Vector2 pos, float seconds)
+        {
+            EnsureSmashWarn();
+            smashWarnLeft = Mathf.Max(0.05f, seconds);
+            smashWarnShownSec = -1;
+            smashWarnRoot.transform.position = new Vector3(pos.x, pos.y, -0.06f);
+            smashWarnRoot.SetActive(true);
+            UpdateSmashWarn();
+        }
+
+        private void HideSmashWarn()
+        {
+            smashWarnLeft = 0f;
+            if (smashWarnRoot != null && smashWarnRoot.activeSelf) smashWarnRoot.SetActive(false);
+        }
+
+        /// <summary>前摇每帧：红闪呼吸 + 读秒（整秒才写 TMP）。暂停/胜负冻结（调用点同闸）。</summary>
+        private void UpdateSmashWarn()
+        {
+            if (smashWarnRoot == null || !smashWarnRoot.activeSelf) return;
+            smashWarnLeft -= Time.deltaTime;
+            if (smashWarnLeft <= 0f) { HideSmashWarn(); return; }
+            float k = Mathf.PingPong(Time.time * 2.2f, 1f);
+            var c = SmashWarnInk;
+            c.a = Mathf.Lerp(0.20f, 0.58f, k);
+            smashWarnRing.color = c;
+            float s = Mathf.Lerp(1.0f, 1.07f, k);
+            smashWarnRing.transform.localScale = new Vector3(1.02f * s, 1.02f * s, 1f);
+            int sec = Mathf.CeilToInt(smashWarnLeft);
+            if (sec != smashWarnShownSec)
+            {
+                smashWarnShownSec = sec;
+                smashWarnLabel.text = sec.ToString();
+            }
+        }
+
+        /// <summary>起手事件（模型侧 BeginSmashWarn）：画提示 + 目标塔在激活面时弹一下。</summary>
+        private void OnSmashWarnStarted(EnemyState e, TowerState t, Vector2 pos)
+        {
+            ShowSmashWarn(pos, model != null ? (float)model.SmashWarnSeconds : 1.2f);
+            if (t != null && t.face == model.ActiveFace && towerViewMap.TryGetValue(t, out var v)) v.Pop();
+        }
+
+        /// <summary>落空（塔被拿起/挪走/换面/卖掉）：收提示 + 飘「落空」——玩家读得懂「我躲掉了」。</summary>
+        private void OnSmashDodged(EnemyState e, TowerState t, Vector2 pos)
+        {
+            HideSmashWarn();
+            SpawnFloat("落空", pos + Vector2.up * 0.6f, GrayInk, 12f);
         }
 
         /// <summary>金脸被打断（起手期换面）：金进 6s CD —— 换面的代价被兑现成收益。</summary>
@@ -4673,6 +5074,8 @@ namespace WordWars
             foreach (var t in model.Towers)
             {
                 if (!towerViewMap.TryGetValue(t, out var view)) continue;
+                // 用户 2026-11-26：核弹停火标记（独立槽，与沉默/封印/入梦并存不抢位）
+                if (t.stunRemaining > 0) view.ShowStunned(); else view.ClearStunned();
                 if (t.submerged)
                 {
                     view.ClearAsleep();               // 沉默优先：梦/封标记让位
@@ -5175,8 +5578,9 @@ namespace WordWars
         private void OnEnemyDamaged(EnemyState e, double dmg, TowerState attacker)
         {
             if (activeEnemies.TryGetValue(e, out var view)) view.FlashHit();
-            SpawnFloat("-" + dmg.ToString("0"), (Vector3)model.GetEnemyPosition(e),
-                HexUtil.ToColor("#26231F"), 10f); // 战斗数值固定小号（沿旧主目标口径）
+            // 用户 2026-11-26：毒跳的飘字用毒的专属色（暗黄绿，与敌字中毒色同源——只改 EnemyView.PoisonTint）
+            var ink = e != null && e.poisonDotHit ? EnemyView.PoisonTint : HexUtil.ToColor("#26231F");
+            SpawnFloat("-" + dmg.ToString("0"), (Vector3)model.GetEnemyPosition(e), ink, 10f); // 战斗数值固定小号（沿旧主目标口径）
         }
 
         private void OnProjectileSpawned(ProjectileState p)
@@ -5536,6 +5940,7 @@ namespace WordWars
             ReleaseCardCarry();
             handDragging = false;
             pressedCardIndex = -1;
+            HideSmashWarn(); // 用户 2026-11-26：毁塔前摇提示随场清（防换关残留一个红闪读秒）
 
             foreach (var view in activeProjectiles.Values)
             {
@@ -5701,6 +6106,9 @@ namespace WordWars
                 : backpack.GlobalPool(level.poolChars);
             foreach (var c in source)
             {
+                // 用户 2026-11-28：「空」是构筑占位卡（商店可买、构筑可勾）——**永不进抽卡池**，
+                // 也不抬一口价（value=0）。所以选 4 张实卡 + 空 = 只从这 4 种里抽。
+                if (IsDeckPlaceholder(c)) continue;
                 if (towerPool.Find(c) != null) pool.Add(c);
                 else Debug.LogWarning("[GameManager] 池里有塔字池未定义的字：" + c + "（已跳过）");
             }
@@ -5709,10 +6117,11 @@ namespace WordWars
             {
                 Debug.LogWarning("[GameManager] 构筑不可用，退回已拥有卡兜底");
                 foreach (var c in level.poolChars)
-                    if (backpack.OwnedCards.Contains(c) && towerPool.Find(c) != null) pool.Add(c);
+                    if (backpack.OwnedCards.Contains(c) && towerPool.Find(c) != null && !IsDeckPlaceholder(c))
+                        pool.Add(c);
                 if (pool.Count == 0)
                     foreach (var c in backpack.OwnedCards)
-                        if (towerPool.Find(c) != null) pool.Add(c);
+                        if (towerPool.Find(c) != null && !IsDeckPlaceholder(c)) pool.Add(c);
             }
             int drawCost = 0;
             foreach (var c in pool) drawCost += towerPool.Find(c).value;
@@ -5864,6 +6273,8 @@ namespace WordWars
                     landPulseSlower = def.landPulseSlower,
                     burnSeconds = def.burnSeconds, // F4.1/F4.2：火/炮挂燃随快照回放（def 推导——快照零新字段，06 §10.7 同口径）
                     burnDps = def.burnDps,
+                    poisonSeconds = def.poisonSeconds, // 用户 2026-11-26：毒由塔池定义推导（快照零新字段）
+                    poisonDps = def.poisonDps,
                     chainJumps = def.chainJumps,   // F3.2：链电由塔池定义推导（快照零新字段）
                     chainRatio = def.chainRatio,
                     chainRadius = def.chainRadius,

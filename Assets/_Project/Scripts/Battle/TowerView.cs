@@ -19,11 +19,13 @@ namespace WordWars
         [SerializeField] private TextMeshPro soulText;  // F3.4 幡：魂计数（右上角小字 n/10）
         [SerializeField] private TextMeshPro mergeText; // F1.1（docs/16）：合并结果等级预览（可配对塔「→L3」）
         [SerializeField] private TextMeshPro sleepText; // F4.2（ch5 魇）：入梦标记（左上「梦」）
+        [SerializeField] private TextMeshPro stunText;  // 用户 2026-11-26：核弹停火标记（右上「晕」；独立槽）
 
         private static readonly Color InkColor = HexUtil.ToColor("#26231F");   // 浓墨
         private static readonly Color Vermilion = HexUtil.ToColor("#B83A2E"); // 朱
         private static readonly Color GraySilence = HexUtil.ToColor("#9A968E"); // F2.2 沉默灰显
         private static readonly Color SleepInk = HexUtil.ToColor("#4A6C8C");    // F4.2 入梦小字（冷靛）
+        private static readonly Color StunInk = HexUtil.ToColor("#8C5A3C");     // 核弹停火小字（褐——「烧糊了」）
         private static readonly Color SleepChar = new Color(0.62f, 0.68f, 0.78f, 1f); // F4.2 入梦字面（蒙一层冷灰蓝）
 
         private int shownLevel = 1; // 灰显恢复用（ClearSilence 回阶色）
@@ -123,6 +125,19 @@ namespace WordWars
             sleepText.text = "梦";
             sleepText.gameObject.SetActive(false);
 
+            // 用户 2026-11-26：核弹停火标记（右上角「晕」字，**独立槽**——与「梦/封」互不挤占，
+            // 停火可与入梦/封印叠加；只由 GameManager 轮询开/关，点塔提前唤醒同理）。
+            var stGo = new GameObject("Stun", typeof(TextMeshPro));
+            stGo.transform.SetParent(transform, false);
+            stGo.transform.localPosition = new Vector3(0.52f, 0.64f, -0.45f);
+            stunText = stGo.GetComponent<TextMeshPro>();
+            stunText.font = font;
+            stunText.fontSize = 4.6f;
+            stunText.alignment = TextAlignmentOptions.Center;
+            stunText.color = StunInk;
+            stunText.text = "晕";
+            stunText.gameObject.SetActive(false);
+
             var rt = (RectTransform)transform;
             rt.sizeDelta = new Vector2(1.6f, 1.6f);
         }
@@ -149,6 +164,7 @@ namespace WordWars
             ClearAsleep();  // F4.2：入梦标记复位（池化复用残留）
             HideMergePreview(); // F1.1：合并预览复位（池化复用残留）
             ClearSealed();  // F5.2：封印标记复位（池化复用残留）
+            ClearStunned(); // 用户 2026-11-26：停火标记复位（池化复用残留）
             ClearSilence(); // 显塔即干态（池化复用残留清零）
         }
 
@@ -421,8 +437,28 @@ namespace WordWars
             if (!Silenced && !Asleep) ApplyLabelColor(BaseColor());
         }
 
-        // ============ 0.3 Juice：合并色跳强调 ============
+        // ============ 用户 2026-11-26：核弹停火标记（右上「晕」字，独立槽） ============
 
+        /// <summary>停火中（核弹代价；GameManager 轮询驱动，点塔提前唤醒时同一帧刷新）。</summary>
+        public bool Stunned { get; private set; }
+
+        /// <summary>停火标记亮相：右上角一个褐「晕」字（独立槽——不与梦/封抢位）。</summary>
+        public void ShowStunned()
+        {
+            if (Stunned) return;
+            Stunned = true;
+            if (stunText != null) stunText.gameObject.SetActive(true);
+        }
+
+        /// <summary>停火结束：藏标记。幂等。</summary>
+        public void ClearStunned()
+        {
+            if (!Stunned) return;
+            Stunned = false;
+            if (stunText != null) stunText.gameObject.SetActive(false);
+        }
+
+        // ============ 0.3 Juice：合并色跳强调 ============
         private Coroutine popRoutine;
 
         /// <summary>合并/升阶亮相弹跳（0.25s 正弦半波 1→1.45→1）：新阶颜色跳变更「看得见」。</summary>

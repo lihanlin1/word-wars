@@ -75,6 +75,11 @@ namespace WordWars
         public int nuoGoldFace;          // 金脸：起手锁定的面（起手期玩家换面 = 打断）
         public TowerState nuoSealTarget; // 金脸：起手锁定的封印靶
 
+        // —— 用户 2026-11-26：毁塔前摇（赤脸 + 傩神共用；场上只有一只 boss，字段复用）——
+        public TowerState smashTarget;   // 起手锁定的塔
+        public double smashWarn;         // 起手剩余秒（>0 = 起手中；到点落刀）
+        public Vector2 smashPos;         // 起手时目标坐标（提示画在这里——塔被挪走提示不动）
+
         // —— F6（ch5 傩神 P2）：三面随行 + 傩舞（缺省关闭——旧敌零路径）——
         public bool nuoShen;
         public double shenSmashClock;     // 赤：距下次劈塔（秒）
@@ -96,6 +101,11 @@ namespace WordWars
         public double burnTick;        // 整秒跳相位钟（1s 一跳与塔攻速/红印 DoT 同节拍——防 -0.0x 小数飘字刷屏）
         public bool burnImmune;        // 免疫燃烧+岩浆（火蜥/岩龟/麟——F5.1 打标；缺省 false 旧敌零迁移；红印 DoT 同拦——F2.4 钩子位消费）
         public bool burnVulnerable;    // F5.2：燃烧易伤（鳄「水怪怕火」×burnVulnerableMult——施加侧定格；缺省 false 零迁移）
+        // —— 用户 2026-11-26 毒（与燃烧平行的一条 DoT：不叠层、取最高、刷新时长）——
+        public double poisonRemaining; // 中毒剩余秒（>0 在毒）
+        public double poisonDps;       // 每整秒一跳（不叠取最高；熄灭清零）
+        public double poisonTick;      // 整秒跳相位钟（与燃烧同节拍）
+        public bool poisonDotHit;      // 瞬时标记：这一跳来自毒（表现层把飘字染绿；Damage 后立刻复位）
         public double lavaMarkSpeedMult = 1.0; // F5.1：红印格上速度乘（火蜥 1.3「灾害区原生」；缺省 1 零变化——ch1/2/3 全敌零迁移）
         public double trampleRadius;           // F6.1：践踏光环半径（格；>0 才有光环——麟 1.5，F6.3 二阶段改写 2.5）
         // —— F7.5②③ 践踏蓄力 / 二圈（06 §12.5 用户定案 2026-10-19；缺省 0 = 关闭，ch1-3 零路径）——
@@ -160,6 +170,9 @@ namespace WordWars
         // —— F4.1（06 §12.3）火/炮命中附加燃烧（F4.2/F4.4 落卡赋值；0 = 无燃烧——ch1-3 全 0 零路径铁律）——
         public double burnSeconds;            // 命中挂燃时长（黄底 3s；重复触发刷新时长）
         public double burnDps;                // 每整秒一跳燃烧伤害（黄底 3；灰烬增益 ×AshBuffLookup 施加侧定格）
+        // —— 用户 2026-11-26 毒（远程范围 + 挂毒 + 减速；0 = 无毒——其余卡零路径）——
+        public double poisonSeconds;          // 命中挂毒时长（不叠层——重复触发刷新）
+        public double poisonDps;              // 每整秒一跳毒伤（取最高；不吃灰烬增益）
         public bool landPulseSlower;          // F3.3 渔：陆上跳隔 ×2（水中走基准）
         public bool onWaterCell;              // F3.3 渔：站在永久水格（放置/移动拷入；临时淹没走海拔判定）
         public bool locked;                   // F5.1 枭栖灯锁死：点击全拦（移/卖/合并——全锁口径防升阶刷窗漏洞，程序侧备案 09 §7）
@@ -183,6 +196,10 @@ namespace WordWars
         // —— F3.4（ch5 幡）：魂幡（敌死聚魂 → 每 10 魂产墨；多幡按最高阶，不叠加）——
         public bool soulBanner;
         public double soulPayout;     // L1 基准产墨（升阶 ×2/级）
+
+        // —— 用户 2026-11-26：核弹代价 = 停火（不再毁塔）+ 毁塔前摇的躲开判据 ——
+        public double stunRemaining;  // 停火剩余秒（>0 不攻击；墨塔照产墨——停火不是停工）
+        public bool picked;           // 被玩家拿在手上（拿起 = 离开棋盘；前摇落刀时若为 true = 躲开）
     }
 
     /// <summary>弹道的纯数据状态（W2b）：追踪目标飞行，命中结算伤害。</summary>
@@ -274,6 +291,8 @@ namespace WordWars
         public double NuoGreenDamageTakenMult = 1.5;
         /// <summary>赤脸劈塔间隔（秒；黄底 6 —— 18s 窗口内 3 次）。</summary>
         public double NuoRedSmashInterval = 6;
+        /// <summary>毁塔前摇（秒；用户 2026-11-26）：起手 → 落刀，期间玩家可拿塔躲开。</summary>
+        public double SmashWarnSeconds = 1.2;
         /// <summary>金脸起手（秒；黄底 2 —— 起手期玩家换面可打断）。</summary>
         public double NuoGoldWarnSeconds = 2;
         /// <summary>金脸封印时长（秒；黄底 3 —— 目标塔停火）。</summary>
@@ -284,6 +303,10 @@ namespace WordWars
         public event Action<EnemyState> NuoFaceFollowed;
         /// <summary>赤脸劈塔（表现层：清格 + 释放视图 + 「毁」飘字）。</summary>
         public event Action<EnemyState, TowerState> NuoSmashTower;
+        /// <summary>毁塔前摇起手（表现层：目标格红闪 + 读秒；pos = 起手时的目标坐标）。</summary>
+        public event Action<EnemyState, TowerState, Vector2> SmashWarnStarted;
+        /// <summary>毁塔落空（表现层：清提示 + 「落空」飘字；塔被拿起/挪走/换面/卖掉）。</summary>
+        public event Action<EnemyState, TowerState, Vector2> SmashDodged;
         /// <summary>金脸起手（表现层：起势提示 + 锁定目标）。</summary>
         public event Action<EnemyState, TowerState> NuoGoldCast;
         /// <summary>金脸被打断（起手期玩家换面）。</summary>
@@ -724,6 +747,18 @@ namespace WordWars
         }
 
         /// <summary>
+        /// 施加中毒（用户 2026-11-26）：与燃烧同构但**语义独立**——不叠层（取最高 DPS）+ 刷新时长；
+        /// **不吃灰烬增益**（毒不是火）、**不受 burnImmune 影响**（火免疫 ≠ 毒免疫）。
+        /// 毒伤走 `Damage(e, dps, null)`（无攻击方）——i-frame 照拦、击杀走正常死亡管线。
+        /// </summary>
+        public void ApplyPoison(EnemyState e, double seconds, double dps)
+        {
+            if (e == null || e.dead || seconds <= 0 || dps <= 0) return;
+            if (dps > e.poisonDps) e.poisonDps = dps; // 不叠取最高
+            e.poisonRemaining = seconds;              // 重复触发刷新时长（相位钟不动）
+        }
+
+        /// <summary>
         /// F3.3：覆盖指定位置的灯塔里最高阶（0 = 无灯覆盖/家灯不算——家灯无阶不贡献眩晕时长）。
         /// 法塔眩晕时长 = 此值 ÷ 2（T1 0.5s → T5 2.5s，06 §11.2「多盏灯取最高阶」）。逐塔现算
         ///（塔位低频变化，每次命中一次遍历零负担——不动 lightCache 结构，联动面最小）。
@@ -826,16 +861,49 @@ namespace WordWars
         // ============ F5.2（ch5 傩面 P1，ADR-069）三脸招式 ============
 
         /// <summary>
-        /// 赤脸（实）：每 NuoRedSmashInterval 秒劈**同面最近一塔**——毁塔不毁格（格留空可重建）。
-        /// 无距离限制（用户 2026-10-22 定案）；表现层清格/释放视图/飘字归 GameManager。
+        /// 赤脸（实）：每 NuoRedSmashInterval 秒**起手**劈同面最近一塔（用户 2026-11-26 改为带前摇）。
+        /// 无距离限制（用户 2026-10-22 定案）；起手中不再起第二刀；落刀结算在 TickSmashWarn。
         /// </summary>
         private void TickNuoRed(EnemyState e, double dt)
         {
+            if (e.smashWarn > 0) return;             // 起手中：等这一刀落
             e.nuoSmashClock -= dt;
             if (e.nuoSmashClock > 0) return;
             e.nuoSmashClock = NuoRedSmashInterval;
             var t = FindNuoNearestTower(e);
-            if (t != null) NuoSmashTower?.Invoke(e, t);
+            if (t != null) BeginSmashWarn(e, t);
+        }
+
+        /// <summary>
+        /// 毁塔起手（用户 2026-11-26）：锁目标 + 锁坐标，发事件给表现层画红闪/读秒。
+        /// 赤脸周期劈、傩神周期赤劈、傩舞三面齐发共用此入口（场上只有一只 boss → 字段复用）。
+        /// </summary>
+        private void BeginSmashWarn(EnemyState e, TowerState t)
+        {
+            if (e == null || t == null) return;
+            e.smashTarget = t;
+            e.smashWarn = SmashWarnSeconds > 0.05 ? SmashWarnSeconds : 0.05;
+            e.smashPos = t.position;
+            SmashWarnStarted?.Invoke(e, t, e.smashPos);
+        }
+
+        /// <summary>
+        /// 毁塔落刀（前摇到点）：**落空判据**（用户 2026-11-26 定案）——
+        /// 塔被拿起（picked）→ 躲开；已卖/被毁（不在 Towers）→ 落空；换面 → 落空；
+        /// 坐标变了（挪走）→ 落空。落空**不追打**（下一刀按原间隔重新起手）。
+        /// </summary>
+        private void TickSmashWarn(EnemyState e, double dt)
+        {
+            e.smashWarn -= dt;
+            if (e.smashWarn > 0) return;
+            e.smashWarn = 0;
+            var t = e.smashTarget;
+            e.smashTarget = null;
+            if (t == null) return;
+            bool hit = !t.picked && t.face == e.face && Towers.Contains(t)
+                       && (t.position - e.smashPos).sqrMagnitude < 0.01f;
+            if (hit) NuoSmashTower?.Invoke(e, t);
+            else SmashDodged?.Invoke(e, t, e.smashPos);
         }
 
         /// <summary>
@@ -1023,7 +1091,7 @@ namespace WordWars
                             e.shenSealClock = ShenSealInterval;
                             ShenDanceStarted?.Invoke(e);
                             var danceSmash = FindNuoNearestTower(e);
-                            if (danceSmash != null) NuoSmashTower?.Invoke(e, danceSmash);
+                            if (danceSmash != null) BeginSmashWarn(e, danceSmash); // 用户 2026-11-26：齐发也带前摇
                             var danceSeal = FindNuoNearestTower(e, danceSmash); // 劈与封不砸同一座（还有塔时）
                             if (danceSeal != null)
                             {
@@ -1034,11 +1102,11 @@ namespace WordWars
                         else
                         {
                             e.shenSmashClock -= dt;
-                            if (e.shenSmashClock <= 0)
+                            if (e.shenSmashClock <= 0 && e.smashWarn <= 0) // 起手中不叠第二刀
                             {
                                 e.shenSmashClock = ShenSmashInterval;
                                 var sm = FindNuoNearestTower(e);
-                                if (sm != null) NuoSmashTower?.Invoke(e, sm);
+                                if (sm != null) BeginSmashWarn(e, sm);
                             }
                             e.shenSealClock -= dt;
                             if (e.shenSealClock <= 0)
@@ -1054,6 +1122,10 @@ namespace WordWars
                         }
                     }
                 }
+
+                // 用户 2026-11-26：毁塔前摇倒计时（只在有起手的 boss 上跑；与三脸/傩舞门无关——
+                // 起手一旦落下就必须结算，否则提示会永远停在那儿）
+                if (e.smashWarn > 0) TickSmashWarn(e, dt);
 
                 // F5.1 枭栖灯触发（06 §11.4）：踏入灯塔照明圈 → 瞬移光源灯（多盏取最高阶——
                 // 法塔 GetBestLampLevel 同款口径备案）。家灯光照不算（无灯可栖——枭在家灯圈
@@ -1152,6 +1224,31 @@ namespace WordWars
                         e.burnDps = 0; // 熄灭清场
                     }
                 }
+                // 用户 2026-11-26 毒 tick（与燃烧**平行**的一条 DoT）：整秒跳、同节拍；
+                // 不叠层（取最高 DPS）、刷新时长；不吃灰烬增益（不是"火"，语义独立）、
+                // 不受 burnImmune 影响（火免疫 ≠ 毒免疫）。伤害走 Damage(null 攻击方)——
+                // i-frame 照拦、击杀走正常死亡管线；poisonDotHit 只用于把这一跳飘字染绿。
+                if (!e.dead && !e.reached && (e.poisonRemaining > 0 || e.poisonTick >= 1.0))
+                {
+                    if (e.poisonRemaining > 0)
+                    {
+                        e.poisonTick += dt;
+                        e.poisonRemaining -= dt;
+                    }
+                    while (e.poisonTick >= 1.0)
+                    {
+                        e.poisonTick -= 1.0;
+                        e.poisonDotHit = true;
+                        Damage(e, e.poisonDps, null);
+                        e.poisonDotHit = false;
+                    }
+                    if (e.poisonRemaining <= 0)
+                    {
+                        e.poisonRemaining = 0;
+                        e.poisonTick = 0;
+                        e.poisonDps = 0; // 毒尽清场
+                    }
+                }
                 if (e.dist >= e.route.Length) // F1.2：各自线路的终点（水路敌也汇到印章）
                 {
                     // F7.5② 二圈顺延（用户定案 2026-10-19）：Boss 带未兑换的额外圈（麟转阶段发放）
@@ -1200,6 +1297,9 @@ namespace WordWars
                 if (t.sleepRemaining > 0) t.sleepRemaining -= dt;
                 // F5.2（ch5 傩面金脸）：封印计时同入梦口径——先于面闸扣（换面不冻结秒数）
                 if (t.sealRemaining > 0) t.sealRemaining -= dt;
+                // 用户 2026-11-26：核弹停火计时（与入梦/封印同口径——冷却照走，醒后立刻开枪；
+                // 拿起挡停火不解除它——2s 不长，但「拿在手里躲毁塔」不该顺带免疫核弹代价）
+                if (t.stunRemaining > 0) t.stunRemaining -= dt;
                 // F2.2（ch5 双面）：非激活面塔整层停火（产墨/攻击/淹没计时全停——「不在场」语义；
                 // 视图由表现层 SetActive(false) 同步隐藏）。ch1-4 face 恒 0 = 零路径。
                 if (t.face != ActiveFace) continue;
@@ -1259,6 +1359,7 @@ namespace WordWars
                 if (t.damage <= 0) continue; // 无攻击塔（墨）
                 if (t.sleepRemaining > 0) continue; // F4.2 入梦：停火（醒后按已走完的冷却立刻开枪）
                 if (t.sealRemaining > 0) continue;  // F5.2 傩面金脸封印：停火（同上口径——冷却照走）
+                if (t.stunRemaining > 0) continue;  // 用户 2026-11-26 核弹停火：不攻击（产墨照走）
                 if (t.cooldown > 0) continue;
                 var target = FindTarget(t);
                 if (target == null) continue;
@@ -1430,6 +1531,9 @@ namespace WordWars
                 if (attacker.burnSeconds > 0 && attacker.burnDps > 0 && !target.burnImmune)
                     ApplyBurn(target, attacker.burnSeconds,
                         attacker.burnDps * (AshBuffLookup?.Invoke(attacker) ?? 1.0));
+                // 用户 2026-11-26 毒施加：不做灰烬加成、不吃 burnImmune（火免疫 ≠ 毒免疫）
+                if (attacker.poisonSeconds > 0 && attacker.poisonDps > 0)
+                    ApplyPoison(target, attacker.poisonSeconds, attacker.poisonDps);
             }
         }
 
